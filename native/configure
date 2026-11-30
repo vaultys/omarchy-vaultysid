@@ -1,0 +1,53 @@
+#!/usr/bin/python3 -I
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import secrets
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+library = Path("/usr/local/lib/vaultys-omarchy")
+keyfile = Path("/etc/vaultys-omarchy/native.json")
+
+
+def install(path, data, mode, group=0, reader=None):
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            file.flush()
+            os.fchown(file.fileno(), 0, group)
+            os.fchmod(file.fileno(), mode)
+            if reader:
+                subprocess.run(["/usr/bin/setfacl", "-m", f"u:{reader}:r--", str(temporary)], check=True)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+username, template = sys.argv[1:]
+keys = json.loads(keyfile.read_text()) if keyfile.is_file() else {
+    purpose: secrets.token_hex(32) for purpose in ("login", "unlock", "enroll")}
+install(keyfile, json.dumps(keys), 0o640, grp.getgrnam("vaultys-broker").gr_gid)
+for directory_name, purpose, principal in (("unlock", "unlock", username), ("login", "login", "sddm"), ("greetd", "login", "greeter")):
+    try:
+        uid = pwd.getpwnam(principal).pw_uid
+    except KeyError:
+        if purpose == "login":
+            continue
+        raise
+    directory = library / directory_name
+    install(directory / "VaultysInline.qml", Path(template).read_text(), 0o644)
+    if directory_name == "greetd":
+        panel = Path(template).with_name("VaultysGreeterPanel.qml")
+        install(directory / panel.name, panel.read_text(), 0o644)
+    install(directory / "VaultysScreenConfig.qml",
+            "import QtQuick\nQtObject {\n"
+            f"    readonly property string key: {json.dumps(keys[purpose])}\n"
+            f"    readonly property string purpose: {json.dumps(purpose)}\n"
+            f"    readonly property string username: {json.dumps(username)}\n"
+            "}\n", 0o400, reader=uid)

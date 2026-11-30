@@ -1,0 +1,192 @@
+#!/usr/bin/python3 -I
+"""Install the inline QR adapters at stock Omarchy authentication hooks."""
+import json
+from pathlib import Path
+import os
+import re
+import stat
+import sys
+from tempfile import NamedTemporaryFile
+import tomllib
+
+MARKER = re.compile(r"(?ms)^ *// VAULTYSID BEGIN\n.*?^ *// VAULTYSID END\n")
+TARGETS = {
+    "unlock": Path("/usr/share/omarchy/shell/plugins/lock/LockView.qml"),
+    "login": Path("/usr/share/sddm/themes/omarchy/Main.qml"),
+    "greetd": Path("/usr/share/omarchy/default/splash/ui/greeter.qml"),
+}
+
+LOCK_LOADER = '''    // VAULTYSID BEGIN
+    Loader {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 8
+        width: 245
+        height: item ? item.implicitHeight : 0
+        z: 10
+        active: root.inputEnabled && root.passwordText.length === 0 && !root.authenticatingPassword
+        source: "file:///usr/local/lib/vaultys-omarchy/unlock/VaultysInline.qml"
+        onLoaded: {
+            item.qrSize = Math.min(245, Math.max(96, Math.floor(root.height / 2 - 95)))
+            item.listening = true
+            item.approved.connect(function(username, response) {
+                if (root.inputEnabled) root.submitPassword(response)
+            })
+        }
+    }
+    // VAULTYSID END
+'''
+
+LOGIN_LOADER = '''        // VAULTYSID BEGIN
+        Loader {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 245
+            height: item ? item.implicitHeight : 0
+            active: password.text.length === 0
+            source: "file:///usr/local/lib/vaultys-omarchy/login/VaultysInline.qml"
+            onLoaded: {
+                item.qrSize = Math.min(230, Math.floor(root.height * 0.31))
+                item.listening = true
+                item.approved.connect(function(username, response) {
+                    if (password.text.length === 0) sddm.login(username, response, root.sessionIndex)
+                })
+            }
+        }
+        // VAULTYSID END
+'''
+
+
+GREETD_HANDOFF = '''  // VAULTYSID BEGIN
+  property bool vaultysPanelOffered: false
+
+  function offerVaultysPanel() {
+    if (vaultysPanelOffered) return
+    vaultysPanelOffered = true
+    if (password.text.length === 0) useVaultysPanel()
+  }
+
+  function useVaultysPanel() {
+    if (phase !== "password" || user.length === 0) return
+    password.clear()
+    phase = "vaultys"
+  }
+
+  function usePasswordPanel() {
+    if (phase === "vaultys") phase = "password"
+  }
+
+  function submitVaultys(username, response) {
+    if (phase !== "vaultys" || username !== user) return
+    pending = response
+    phase = "progress"
+    fakeProgress.restart()
+    Greetd.createSession(user)
+  }
+  // VAULTYSID END
+'''
+
+GREETD_LOADER = '''      // VAULTYSID BEGIN
+      Loader {
+        anchors.fill: parent
+        z: 10
+        active: root.user.length > 0
+        source: "file:///usr/local/lib/vaultys-omarchy/greetd/VaultysGreeterPanel.qml"
+        onLoaded: {
+          item.backgroundColor = Qt.binding(() => root.colors.background)
+          item.showVaultys = Qt.binding(() => root.phase === "vaultys")
+          item.showPasswordSwitch = Qt.binding(() => root.phase === "password")
+          item.selectVaultys.connect(() => root.useVaultysPanel())
+          item.selectPassword.connect(() => root.usePasswordPanel())
+          item.pointerMoved.connect(() => root.showPointer())
+          item.approved.connect((username, response) => root.submitVaultys(username, response))
+          root.offerVaultysPanel()
+        }
+      }
+      // VAULTYSID END
+'''
+
+
+def validate_greetd():
+    config = tomllib.loads(Path("/etc/greetd/config.toml").read_text())
+    user = json.loads(Path("/etc/vaultys-omarchy/account.json").read_text())["username"]
+    default = config.get("default_session", {})
+    if default.get("user") != "greeter" or default.get("command") != f"/usr/share/omarchy/default/splash/greeter {user}":
+        raise ValueError("greetd is not using Omarchy’s greeter for the enrolled Linux account.")
+    if config.get("general", {}).get("service") != "omarchy-login":
+        raise ValueError("greetd is not configured to use Omarchy’s omarchy-login PAM service.")
+    if not any(path.is_file() for path in (Path("/etc/pam.d/omarchy-login"), Path("/usr/lib/pam.d/omarchy-login"))):
+        raise ValueError("greetd is configured for omarchy-login, but that PAM stack is missing. Check your Omarchy edge packages.")
+
+
+def stock_hook(purpose, text):
+    if purpose == "greetd":
+        submit = re.search(
+            r'(?m)^ *function submit\(\) \{\s+if \(phase !== "password"\) return\s+'
+            r'pending = password\.take\(\)\s+phase = "progress"\s+fakeProgress\.restart\(\)\s+'
+            r'Greetd\.createSession\(user\)\s+\}', text)
+        splash = re.search(r'(?m)^ *Splash \{\s+required property var modelData\s+screen: modelData\s+shell: root[^\n]*\n', text)
+        if not submit or not splash or "Greetd.respond(root.pending)" not in text or "Greetd.launch(root.session," not in text:
+            raise ValueError("Unsupported Omarchy greetd screen. Its native authentication hooks differ from the edge version.")
+        return (text[:submit.start()] + GREETD_HANDOFF + text[submit.start():splash.end()]
+                + GREETD_LOADER + text[splash.end():])
+
+    if purpose == "unlock":
+        if (not re.search(r"\bid\s*:\s*root\b", text)
+                or not re.search(r"\bsignal\s+submitPassword\(\s*string\s+\w+\s*\)", text)
+                or not re.search(r"\bproperty\s+bool\s+inputEnabled\b", text)):
+            raise ValueError("Unsupported Omarchy lock screen. Its password signal differs from 4.5.")
+        anchor = re.search(r"(?m)^}\s*\Z", text)
+        if not anchor:
+            raise ValueError("Could not locate the lock screen root item.")
+        return text[:anchor.start()] + LOCK_LOADER + text[anchor.start():]
+
+    if not re.search(r"sddm\.login\(root\.currentUser,\s*password\.text,\s*root\.sessionIndex\)", text):
+        raise ValueError("Unsupported SDDM theme. Its login method differs from Omarchy 4.5.")
+    anchor = re.search(r"(?m)^([ \t]*)Column\s*\{\s*\n[ \t]*anchors\.centerIn\s*:\s*parent\b[^\n]*\n", text)
+    if not anchor:
+        raise ValueError("Could not locate the SDDM login column.")
+    return text[:anchor.end()] + LOGIN_LOADER + text[anchor.end():]
+
+
+def update(action, purpose):
+    path = TARGETS[purpose].resolve(strict=True)
+    path.relative_to("/usr/share")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError(f"Unsafe or unsupported theme file {path}")
+    original = path.read_text()
+    stock = MARKER.sub("", original)
+    if action in ("check", "enable"):
+        if purpose == "greetd":
+            validate_greetd()
+        updated = stock_hook(purpose, stock)
+    else:
+        updated = stock
+
+    if action == "check" or updated == original:
+        return
+    with NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as file:
+        temporary = Path(file.name)
+        try:
+            os.fchmod(file.fileno(), stat.S_IMODE(info.st_mode))
+            os.fchown(file.fileno(), info.st_uid, info.st_gid)
+            file.write(updated)
+            file.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    try:
+        action, *targets = sys.argv[1:]
+        if os.geteuid() != 0 or action not in ("check", "enable", "disable") or not targets:
+            raise ValueError("Run as root with check, enable or disable and the login, greetd or unlock target.")
+        for purpose in targets:
+            if purpose not in TARGETS:
+                raise ValueError(f"Unknown target {purpose}")
+            if action == "disable" and not TARGETS[purpose].exists():
+                continue
+            update(action, purpose)
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

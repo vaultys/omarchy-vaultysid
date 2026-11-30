@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+"""Add or remove the VaultysID factor on explicitly selected local services."""
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+
+PAM_DIR = Path("/etc/pam.d")
+VENDOR_DIR = Path("/usr/lib/pam.d")
+STATE_DIR = Path("/etc/vaultys-omarchy")
+SERVICES = {"sddm", "omarchy-login", "omarchy-lock-password"}
+LINE = (b"auth [success=done ignore=ignore default=ignore] pam_exec.so quiet quiet_log "
+        b"expose_authtok /usr/local/lib/vaultys-omarchy/pam-check\n")
+
+
+def atomic_write(path, data, mode=0o644):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = file.name
+        try:
+            os.fchmod(file.fileno(), mode)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def local_status(path):
+    if not os.path.lexists(path):
+        return None
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError(f"Expected a root-controlled regular file at {path}")
+    return info
+
+
+def update(action, services):
+    changes = []
+    for service in dict.fromkeys(services):
+        if service not in SERVICES:
+            raise ValueError(f"Unsupported PAM service {service}")
+        path = PAM_DIR / service
+        baseline = STATE_DIR / f"{service}.vendor-baseline"
+        info = local_status(path)
+        if action == "enable":
+            original = (path if info else VENDOR_DIR / service).read_bytes()
+            if LINE in original.splitlines(keepends=True):
+                continue
+            if b"/usr/local/lib/vaultys-omarchy/pam-check" in original:
+                raise ValueError(f"Review the custom VaultysID entry in {path} first")
+            first_auth = re.search(rb"(?m)^[ \t]*-?auth[ \t]+", original)
+            if not first_auth:
+                raise ValueError(f"No existing authentication stack for {service}")
+            idx = first_auth.start()
+            changes.append((path, original[:idx] + LINE + original[idx:], info, baseline, original if not info else None))
+        elif info:
+            original = path.read_bytes()
+            updated = b"".join(line for line in original.splitlines(keepends=True) if line != LINE)
+            if updated != original:
+                changes.append((path, updated, info, baseline, None))
+
+    for path, data, info, baseline, vendor_original in changes:
+        if action == "disable" and baseline.is_file() and data == baseline.read_bytes():
+            path.unlink()
+        else:
+            if vendor_original is not None:
+                atomic_write(baseline, vendor_original, 0o600)
+            atomic_write(path, data, stat.S_IMODE(info.st_mode) if info else 0o644)
+        if action == "disable":
+            baseline.unlink(missing_ok=True)
+        print(path)
+
+
+if __name__ == "__main__":
+    try:
+        action = sys.argv[1]
+        services = sys.argv[2:]
+        if os.geteuid() != 0 or action not in {"enable", "disable"} or not services:
+            raise ValueError("Run as root with enable or disable followed by the PAM service names")
+        update(action, services)
+    except (OSError, ValueError, IndexError) as error:
+        sys.exit(str(error))

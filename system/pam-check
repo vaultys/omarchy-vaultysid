@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+"""Validate a one-time approval through the local broker."""
+import json
+import os
+import pwd
+import re
+import socket
+import struct
+import sys
+
+SERVICES = {"sddm", "omarchy-login", "omarchy-lock-password"}
+
+
+def check():
+    service = os.environ.get("PAM_SERVICE", "")
+    username = os.environ.get("PAM_USER", "")
+    if (os.environ.get("PAM_TYPE") != "auth" or service not in SERVICES
+            or os.environ.get("PAM_RHOST") or not username):
+        return False
+    user = pwd.getpwnam(username)
+    if user.pw_uid < 1000:
+        return False
+    code = sys.stdin.buffer.read(128).removesuffix(b"\x00")
+    if re.fullmatch(rb"V[0-9]{16}", code) is None:
+        return False
+    request = json.dumps({"service": service, "user": username, "code": code.decode("ascii")})
+    broker_uid = pwd.getpwnam("vaultys-broker").pw_uid
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(2)
+        connection.connect("/run/vaultys-omarchy/pam.sock")
+        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _, uid, _ = struct.unpack("3i", credentials)
+        if uid != broker_uid:
+            return False
+        connection.sendall(request.encode("ascii") + b"\n")
+        with connection.makefile("rb") as response:
+            return response.readline(4) == b"OK\n"
+
+
+try:
+    sys.exit(0 if check() else 1)
+except (OSError, KeyError, ValueError):
+    sys.exit(1)

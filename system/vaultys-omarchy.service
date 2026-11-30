@@ -1,0 +1,31 @@
+[Unit]
+Description=VaultysID local Omarchy approval broker
+Requires=vaultys-omarchy.socket
+After=vaultys-omarchy.socket
+
+[Service]
+Sockets=vaultys-omarchy.socket
+User=vaultys-broker
+Group=vaultys-broker
+SupplementaryGroups=vaultys-qr
+RuntimeDirectory=vaultys-omarchy
+RuntimeDirectoryMode=0755
+StateDirectory=vaultys-omarchy
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/node /usr/local/lib/vaultys-omarchy/broker.mjs serve
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

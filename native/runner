@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+runtime=${RUNTIME_DIRECTORY:?}
+key=$(cat /etc/vaultys-omarchy/kiosk.key)
+[[ $key =~ ^[0-9a-f]{64}$ ]]
+printf '<meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=http://localhost:46731/#%s.runner">\n' "$key" > "$runtime/start.html"
+unset key
+for ((retry = 0; retry < 25; retry++)); do
+    if /usr/bin/curl --noproxy '*' --fail --silent --max-time 1 http://localhost:46731/ >/dev/null; then
+        exec /usr/bin/chromium --headless --disable-gpu --no-first-run --no-default-browser-check \
+            --disable-background-networking --disable-background-timer-throttling --disable-extensions \
+            --no-proxy-server --password-store=basic --auto-accept-camera-and-microphone-capture \
+            --user-data-dir="$runtime/browser" "file://$runtime/start.html"
+    fi
+    sleep 0.4
+done
+exit 1

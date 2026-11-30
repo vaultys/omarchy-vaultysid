@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VaultysID · Omarchy</title>
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p id="machine">VaultysID</p>
+      <h1 id="heading">Approve Omarchy access</h1>
+      <p id="account"></p>
+    </header>
+    <section id="options" hidden>
+      <fieldset id="purpose">
+        <legend>What are you approving?</legend>
+        <label><input type="radio" name="purpose" value="login" checked> Sign in</label>
+        <label><input type="radio" name="purpose" value="unlock"> Unlock session</label>
+      </fieldset>
+      <div class="actions">
+        <button type="button" data-mode="peerjs">Connect with PeerJS</button>
+        <button type="button" data-mode="airgap">Use offline QR</button>
+      </div>
+    </section>
+    <p id="status" role="status">Opening approval console…</p>
+    <div id="exchange" hidden>
+      <canvas id="qr" aria-label="VaultysID invitation QR code"></canvas>
+      <video id="camera" muted playsinline hidden aria-label="Camera preview"></video>
+    </div>
+    <section id="approval" hidden>
+      <output id="approval-code" aria-label="One-time approval code"></output>
+      <p id="enroll-did" hidden></p>
+      <p id="enroll-instructions" hidden>Return to your signed-in Omarchy desktop and run <code>sudo ./install.sh enroll</code> from the extracted folder. Enter this code when prompted.</p>
+      <p id="access-instructions">Return to the sign-in or lock screen and enter this code in the Password field, including the leading V.</p>
+    </section>
+    <button id="cancel" type="button" hidden>Cancel</button>
+    <footer>Use Ctrl + Alt + F1 or F2 to return to Omarchy.</footer>
+  </main>
+</body>
+</html>

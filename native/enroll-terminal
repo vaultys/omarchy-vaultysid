@@ -1,0 +1,51 @@
+#!/usr/bin/python3 -I
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.error import URLError
+from urllib.request import build_opener, ProxyHandler, Request
+
+if not sys.stderr.isatty():
+    sys.exit("Run enrollment in an interactive terminal.")
+
+key = json.loads(Path("/etc/vaultys-omarchy/native.json").read_text())["enroll"]
+url = "http://localhost:46731/native/screen"
+opener = build_opener(ProxyHandler({}))
+end = time.monotonic() + 145
+shown = ""
+refresh = ""
+last_retry = 0
+print("Waiting for the VaultysID enrollment QR code…", file=sys.stderr)
+while time.monotonic() < end:
+    request = Request(url, data=json.dumps({"purpose": "enroll", "mode": refresh}).encode(),
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    try:
+        with opener.open(request, timeout=2) as response:
+            result = json.load(response)
+    except URLError:
+        time.sleep(0.5)
+        continue
+    refresh = ""
+    state = result["state"]
+    invitation = result.get("invitation")
+    if invitation and shown != invitation:
+        subprocess.run(["/usr/bin/qrencode", "-t", "ANSIUTF8", "-m", "3", "-o", "-"],
+                       input=invitation.encode(), stdout=sys.stderr, check=True)
+        print("Scan and approve with the VaultysID you want to use.", file=sys.stderr)
+        shown = invitation
+    if state == "approved" and re.fullmatch(r"did:vaultys:[0-9a-f]{40}", result.get("did", "")):
+        print(result["did"])
+        break
+    if state == "unavailable":
+        sys.exit("This account is already enrolled.")
+    if state == "failed":
+        if last_retry:
+            sys.exit("PeerJS connection failed. Check the network and try enrollment again.")
+        last_retry = time.monotonic()
+        refresh = "peerjs"
+    time.sleep(0.55)
+else:
+    sys.exit("Enrollment expired. Run the command again.")

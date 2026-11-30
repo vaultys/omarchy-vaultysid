@@ -1,0 +1,110 @@
+import QtQuick
+
+Item {
+    id: root
+
+    property bool showVaultys: false
+    property bool showPasswordSwitch: false
+    property color backgroundColor: "#191922"
+
+    signal selectVaultys()
+    signal selectPassword()
+    signal pointerMoved()
+    signal approved(string username, string response)
+
+    function switchPanel() {
+        if (showVaultys) selectPassword()
+        else if (showPasswordSwitch) selectVaultys()
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: root.backgroundColor
+        visible: root.showVaultys
+    }
+
+    Timer {
+        id: pointerThrottle
+        interval: 400
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        visible: root.showVaultys
+        acceptedButtons: Qt.NoButton
+        hoverEnabled: true
+        cursorShape: Qt.ArrowCursor
+
+        onPositionChanged: {
+            if (!pointerThrottle.running) {
+                pointerThrottle.start()
+                root.pointerMoved()
+            }
+        }
+    }
+
+    Item {
+        anchors.top: parent.top
+        anchors.topMargin: 18
+        anchors.bottom: panelSwitch.top
+        anchors.bottomMargin: 10
+        anchors.left: parent.left
+        anchors.right: parent.right
+
+        VaultysInline {
+            anchors.centerIn: parent
+            width: implicitWidth
+            height: implicitHeight
+            listening: root.showVaultys
+            largeControls: true
+            qrSize: Math.floor(Math.max(80, Math.min(560, parent.width - 36, parent.height - 100, root.height * 0.68)))
+            onApproved: function(username, response) { root.approved(username, response) }
+        }
+    }
+
+    Rectangle {
+        id: panelSwitch
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.showVaultys ? 26 : Math.min(48, root.height * 0.075)
+        width: Math.max(168, switchLabel.implicitWidth + 32)
+        height: 44
+        radius: 7
+        visible: root.showVaultys || root.showPasswordSwitch
+        color: switchMouse.containsMouse ? "#454559" : "#292934"
+        border.color: "#77778a"
+
+        Accessible.role: Accessible.Button
+        Accessible.name: switchLabel.text
+        Accessible.onPressAction: root.switchPanel()
+
+        Text {
+            id: switchLabel
+            anchors.centerIn: parent
+            color: "white"
+            text: root.showVaultys ? "Use password" : "Use VaultysID"
+            font.pixelSize: 16
+        }
+
+        MouseArea {
+            id: switchMouse
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            onEntered: root.pointerMoved()
+            onClicked: root.switchPanel()
+        }
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.showVaultys
+        onActivated: root.selectPassword()
+    }
+
+    Shortcut {
+        sequence: "Alt+V"
+        enabled: root.showPasswordSwitch
+        onActivated: root.selectVaultys()
+    }
+}

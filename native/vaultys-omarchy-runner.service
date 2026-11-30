@@ -1,0 +1,19 @@
+[Unit]
+Description=VaultysID local QR and WebRTC transport
+After=vaultys-omarchy.service
+Requires=vaultys-omarchy.service
+
+[Service]
+User=vaultys-qr
+Group=vaultys-qr
+SupplementaryGroups=video
+RuntimeDirectory=vaultys-omarchy-runner
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/lib/vaultys-omarchy/runner
+Restart=on-failure
+RestartSec=2
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

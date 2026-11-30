@@ -1,0 +1,9 @@
+[Unit]
+Description=VaultysID loopback listener
+
+[Socket]
+ListenStream=127.0.0.1:46731
+Service=vaultys-omarchy.service
+
+[Install]
+WantedBy=sockets.target
