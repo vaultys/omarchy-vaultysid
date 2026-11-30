@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $EUID != 0 ]]; then
+    exec sudo /usr/local/lib/vaultys-omarchy/install.sh "$@"
+fi
+exec /usr/local/lib/vaultys-omarchy/install.sh "$@"

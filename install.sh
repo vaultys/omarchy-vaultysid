@@ -2,6 +2,16 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 
+if [[ $# == 0 ]]; then
+    if [[ -x ./setup.sh ]]; then exec ./setup.sh; fi
+    set -- --help
+fi
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    printf '%s\n' 'Usage: vaultys-omarchy {enroll|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
+        'From a source checkout, run ./setup.sh for guided installation.'
+    exit 0
+fi
+
 lib=/usr/local/lib/vaultys-omarchy
 config=/etc/vaultys-omarchy
 vt=/etc/systemd/system/getty@tty8.service.d
@@ -90,6 +100,11 @@ case ${1:-} in
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
         install -m 0755 native/{runner,configure,patch-screens,enroll-terminal} "$lib/"
+        install -m 0755 install.sh "$lib/install.sh"
+        install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
+        install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"
+        install -D -m 0644 dist/web/.vite/license.md "$lib/licenses/web-dependencies.md"
+        install -m 0644 dist/WALLET-AUTH-REVISION "$lib/WALLET-AUTH-REVISION"
         install -D -m 0644 dist/web/index.html "$lib/web/index.html"
         for asset in dist/web/assets/*; do install -D -m 0644 "$asset" "$lib/web/assets/${asset##*/}"; done
         if ! getent passwd vaultys-broker >/dev/null; then

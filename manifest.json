@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "vaultys.vaultysid",
+  "name": "VaultysID",
+  "version": "0.1.0",
+  "author": "Vaultys",
+  "description": "Set up VaultysID QR sign-in and screen unlocking",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Widget.qml" },
+  "barWidget": {
+    "displayName": "VaultysID",
+    "category": "Security",
+    "defaultSection": "right",
+    "allowMultiple": false
+  }
+}
