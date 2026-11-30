@@ -42,7 +42,7 @@ for directory_name, purpose, principal in (("unlock", "unlock", username), ("log
         raise
     directory = library / directory_name
     install(directory / "VaultysInline.qml", Path(template).read_text(), 0o644)
-    if directory_name == "greetd":
+    if directory_name in ("greetd", "unlock"):
         panel = Path(template).with_name("VaultysGreeterPanel.qml")
         install(directory / panel.name, panel.read_text(), 0o644)
     install(directory / "VaultysScreenConfig.qml",

@@ -5,6 +5,7 @@ Item {
 
     property bool showVaultys: false
     property bool showPasswordSwitch: false
+    property bool authenticationEnabled: true
     property color backgroundColor: "#191922"
 
     signal selectVaultys()
@@ -55,7 +56,7 @@ Item {
             anchors.centerIn: parent
             width: implicitWidth
             height: implicitHeight
-            listening: root.showVaultys
+            listening: root.showVaultys && root.authenticationEnabled
             largeControls: true
             qrSize: Math.floor(Math.max(80, Math.min(560, parent.width - 36, parent.height - 100, root.height * 0.68)))
             onApproved: function(username, response) { root.approved(username, response) }
@@ -71,6 +72,7 @@ Item {
         height: 44
         radius: 7
         visible: root.showVaultys || root.showPasswordSwitch
+        enabled: root.authenticationEnabled
         color: switchMouse.containsMouse ? "#454559" : "#292934"
         border.color: "#77778a"
 
@@ -98,13 +100,13 @@ Item {
 
     Shortcut {
         sequence: "Escape"
-        enabled: root.showVaultys
+        enabled: root.showVaultys && root.authenticationEnabled
         onActivated: root.selectPassword()
     }
 
     Shortcut {
         sequence: "Alt+V"
-        enabled: root.showPasswordSwitch
+        enabled: root.showPasswordSwitch && root.authenticationEnabled
         onActivated: root.selectVaultys()
     }
 }

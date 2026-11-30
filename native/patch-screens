@@ -17,21 +17,42 @@ TARGETS = {
 }
 
 LOCK_LOADER = '''    // VAULTYSID BEGIN
+    property bool vaultysPanelVisible: true
+
     Loader {
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.top: parent.top
-        anchors.topMargin: 8
-        width: 245
-        height: item ? item.implicitHeight : 0
+        anchors.fill: parent
         z: 10
-        active: root.inputEnabled && root.passwordText.length === 0 && !root.authenticatingPassword
-        source: "file:///usr/local/lib/vaultys-omarchy/unlock/VaultysInline.qml"
+        source: "file:///usr/local/lib/vaultys-omarchy/unlock/VaultysGreeterPanel.qml"
         onLoaded: {
-            item.qrSize = Math.min(245, Math.max(96, Math.floor(root.height / 2 - 95)))
-            item.listening = true
-            item.approved.connect(function(username, response) {
-                if (root.inputEnabled) root.submitPassword(response)
+            item.showVaultys = Qt.binding(() => root.vaultysPanelVisible && root.passwordText.length === 0)
+            item.showPasswordSwitch = Qt.binding(() => !item.showVaultys)
+            item.authenticationEnabled = Qt.binding(() => root.inputEnabled && !root.authenticatingPassword)
+            item.selectVaultys.connect(function() {
+                root.passwordTextEdited("")
+                root.clearFailureRequested()
+                root.vaultysPanelVisible = true
+                root.wakeRequested()
             })
+            item.selectPassword.connect(function() {
+                root.vaultysPanelVisible = false
+                root.wakeRequested()
+                root.forcePasswordFocus()
+            })
+            item.pointerMoved.connect(() => root.wakeRequested())
+            item.approved.connect(function(username, response) {
+                if (root.vaultysPanelVisible && root.inputEnabled && !root.authenticatingPassword)
+                    root.submitPassword(response)
+            })
+        }
+    }
+
+    Connections {
+        target: root
+        function onFailureMessageChanged() {
+            if (root.failureMessage.length > 0) {
+                root.vaultysPanelVisible = false
+                root.forcePasswordFocus()
+            }
         }
     }
     // VAULTYSID END
@@ -135,6 +156,14 @@ def stock_hook(purpose, text):
                 or not re.search(r"\bsignal\s+submitPassword\(\s*string\s+\w+\s*\)", text)
                 or not re.search(r"\bproperty\s+bool\s+inputEnabled\b", text)):
             raise ValueError("Unsupported Omarchy lock screen. Its password signal differs from 4.5.")
+        for hook in ("passwordTextEdited", "clearFailureRequested", "wakeRequested"):
+            if not re.search(r"\bsignal\s+" + hook + r"\s*\(", text):
+                raise ValueError(f"Unsupported Omarchy lock screen. Missing {hook} signal.")
+        if (not re.search(r"\bfunction\s+forcePasswordFocus\s*\(", text)
+                or not all(re.search(r"\bproperty\s+" + kind + r"\s+" + name + r"\b", text)
+                           for kind, name in (("string", "passwordText"), ("string", "failureMessage"),
+                                              ("bool", "authenticatingPassword")))):
+            raise ValueError("Unsupported Omarchy lock screen. Its password panel hooks differ from 4.5.")
         anchor = re.search(r"(?m)^}\s*\Z", text)
         if not anchor:
             raise ValueError("Could not locate the lock screen root item.")
