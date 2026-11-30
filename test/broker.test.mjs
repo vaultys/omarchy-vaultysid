@@ -230,7 +230,7 @@ test("native screens deliver verified approval directly through their own PAM sc
   const attempt = (await api("/api/start", { mode: "airgap", purpose: "unlock", screen: waiting.id })).value;
   const qrFrame = "data:image/png;base64,iVBORw0KGgo=";
   await api("/api/native/report", { screen: waiting.id, frame: qrFrame, response: "fake" });
-  assert.match((await screen("unlock")).value.frame, /\/native\/frame\/[a-f0-9]{64}$/);
+  assert.equal((await screen("unlock")).value.frame, qrFrame);
   assert.equal((await api("/api/finish", { id: attempt.id })).status, 409);
 
   const wallet = challenge();
@@ -461,4 +461,25 @@ test("enrollment windows expire and do not accept public kiosk authorization", a
   await enroll("begin-enrollment");
   time = 300_001;
   assert.equal((await api("/native/screen", { purpose: "enroll" }, { bearer: nativeKeys.enroll })).value.state, "unavailable");
+});
+
+test("native QR snapshots stay readable after newer animation frames and publish camera progress", async t => {
+  const { api } = await runBroker(t, 46750, walletId.did, nativeKeys);
+  const poll = () => api("/native/screen", { purpose: "unlock", mode: "airgap" }, { bearer: nativeKeys.unlock });
+  const { id } = (await poll()).value;
+  const frames = Array.from({ length: 5 }, (_, i) =>
+    'data:image/png;base64,' + Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([i])]).toString('base64'));
+  await api('/api/native/report', { screen: id, frame: frames[0], cameraReady: true, framesRead: 0 });
+  const snapshot = (await poll()).value;
+  assert.equal(snapshot.frame, frames[0]);
+  assert.equal(snapshot.cameraReady, true);
+  assert.equal(snapshot.framesRead, 0);
+  for (const frame of frames.slice(1)) await api('/api/native/report', { screen: id, frame });
+  // The snapshot includes its own bytes; no expiring second HTTP fetch is needed.
+  assert.deepEqual(Buffer.from(snapshot.frame.split(',')[1], 'base64'), Buffer.from(frames[0].split(',')[1], 'base64'));
+  assert.equal((await poll()).value.frame, frames.at(-1));
+  await api('/api/native/report', { screen: id, cameraReady: true, framesRead: 12 });
+  const progress = (await poll()).value;
+  assert.equal(progress.frame, frames.at(-1));
+  assert.equal(progress.framesRead, 12);
 });

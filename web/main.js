@@ -19,6 +19,7 @@ let expiry;
 let enrollmentPoll;
 let enrolled = false;
 let approvalSession;
+let framesRead = 0;
 
 async function api(path, data = {}, signal) {
   const result = await fetch("/api/" + path, {
@@ -74,7 +75,7 @@ async function offline(attempt, signal) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser cannot access the camera.");
   exchange.hidden = video.hidden = false;
   status.textContent = "Scan in the VaultysID app. Then aim the two cameras at each other’s screens.";
-  const camera = new QrScannerCamera(video, { preferredCamera: "user", keepAlive: false });
+  const camera = new QrScannerCamera(video, { preferredCamera: "user" });
   const channel = new AirgapChannel({
     camera,
     display: new QrCodeDisplay(qr, { margin: 4 }),
@@ -84,7 +85,8 @@ async function offline(attempt, signal) {
       return invitation.href;
     },
     frameInterval: profile === "runner" ? 500 : 200,
-    onProgress: ({ status: phase }) => {
+    onProgress: ({ status: phase, stats }) => {
+      framesRead = stats.framesRead;
       if (phase === "connected") status.textContent = "Exchanging animated QR codes. Keep both screens in view.";
     },
   });
@@ -224,6 +226,7 @@ async function runNative() {
       continue;
     }
     const controller = new AbortController();
+    framesRead = 0;
     let timer;
     let expires;
     let attempt;
@@ -243,8 +246,13 @@ async function runNative() {
           }
           if (exchange.hidden) return;
           const image = qr.toDataURL();
-          if (image !== frame) {
-            await api("native/report", { screen: job.id, frame: image, invitation: attempt.url }, AbortSignal.timeout(1800));
+          // Also publish camera progress when the invitation itself is unchanged.
+          if (image !== frame || job.mode === "airgap") {
+            await api("native/report", {
+              screen: job.id, frame: image !== frame ? image : undefined, invitation: attempt.url,
+              cameraReady: job.mode === "airgap" ? video.readyState >= 2 && !video.paused : undefined,
+              framesRead: job.mode === "airgap" ? framesRead : undefined,
+            }, AbortSignal.timeout(1800));
             frame = image;
           }
         } catch {

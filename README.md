@@ -86,6 +86,8 @@ The threshold must be between 1 and n. Lower it before removing an ID if removal
 - Logs are available with `sudo journalctl -b -u vaultys-omarchy.service -u vaultys-omarchy-runner.service -n 80 --no-pager`.
 - An Omarchy update can replace its theme or lock files. Run `enable-native` again if needed. A password remains usable while the package reloads.
 
+The initial offline invitation stays still until the computer reads a QR frame from your phone. After approving on the phone, face the phone's QR toward the computer's webcam while keeping the computer's QR in the phone camera's view. **Face your phone’s QR code toward this computer’s webcam** means no matching phone frame has been decoded yet; **Exchanging animated QR codes…** means the return path is working. The camera light alone confirms access, but does not confirm that a phone frame has been decoded. Native screens receive the actual PNG with each update, so advancing frames cannot expire during a separate image download.
+
 Update the plugin with `omarchy plugin update vaultys.vaultysid`, then click the logo and choose **Install/update system files from this checkout** when offered. Plugin updates alone do not modify the installed services. After updating the QML adapters, use configuration to enable your screens again, then sign out and back in. To remove the integration, run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
 
 The broker holds the machine identity in its own service account. The headless browser handles QR framing, the camera, and WebRTC. It forwards the exchange to the verifier. The verifier issues a short-lived PAM response only to the requesting greeter or lock screen after checking the allowed DIDs and required approval count. The native screen hands that response directly to its existing authentication method. The systemd socket reserves the loopback endpoint across broker restarts.
@@ -100,6 +102,17 @@ WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth node --test test/broker.test.m
 python3 test/account-config.test.py
 python3 test/patch-screens.test.py
 ```
+
+An optional browser regression test exercises the built headless runner with a simulated webcam. It renders and decodes actual QR images in both directions, then checks that the broker delivers changing frames and a verified approval to the native screen. Set `VAULTYS_BROWSER_TEST_DEPS` to a directory with `playwright-core`, `jsqr`, `pngjs`, and `qrcode` installed, and use an existing Chrome/Chromium executable:
+
+```bash
+WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth \
+VAULTYS_BROWSER_TEST_DEPS=/path/to/browser-test-dependencies \
+CHROMIUM_EXECUTABLE=/path/to/chromium \
+node --test test/native-airgap.test.mjs
+```
+
+This verifies the browser, optical transport, and native frame payload; live Qt rendering and real webcam conditions still require an Omarchy machine.
 
 `dist/` is tracked to make a repository URL install self-contained. After changing the broker, web client, or wallet-auth dependency, rebuild, run the tests, and include the updated bundle and `dist/WALLET-AUTH-REVISION` in the same commit. `build.sh` requires a developer checkout of wallet-auth; end users do not need access to it. Validate the shell plugin on Omarchy with `omarchy plugin validate .`. The plugin targets the interface documented in [Omarchy's shell plugin guide](https://github.com/omacom/omarchy/blob/quattro/manual/32-shell-plugins.md).
 

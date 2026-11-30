@@ -122,7 +122,11 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
       return send(response, 200, { state: "approved", ...result });
     }
     return send(response, 200, {
-      state: entry.state, id: entry.id, mode: entry.mode, frame: entry.frame ? `${origin}/native/frame/${entry.frame.id}` : "",
+      state: entry.state, id: entry.id, mode: entry.mode,
+      // Keep the frame in the poll response: a second image request can arrive
+      // after the animation has already evicted that frame from the short cache.
+      frame: entry.frame ? `data:image/png;base64,${entry.frame.png.toString("base64")}` : "",
+      cameraReady: entry.cameraReady, framesRead: entry.framesRead,
       invitation: purpose === "enroll" ? entry.invitation : undefined,
       ...(purpose !== "enroll" ? { ...progress(entry), duplicate: Boolean(entry.duplicate) } : {}),
     });
@@ -242,6 +246,8 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
           entry.state = "failed";
           entry.frame = entry.previousFrame = undefined;
         } else {
+          if (typeof data.cameraReady === "boolean") entry.cameraReady = data.cameraReady;
+          if (Number.isSafeInteger(data.framesRead) && data.framesRead >= 0) entry.framesRead = data.framesRead;
           if (typeof data.frame === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(data.frame)) {
             const png = Buffer.from(data.frame.slice(22), "base64");
             if (png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("Invalid QR frame");

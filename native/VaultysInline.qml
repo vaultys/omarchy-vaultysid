@@ -61,6 +61,9 @@ Item {
                 if (frame !== (data.frame || "")) frame = data.frame || ""
                 message = data.state === "failed" ? "QR connection unavailable"
                     : data.duplicate ? "Already approved — use a different VaultysID"
+                    : selectedMode === "airgap" && data.cameraReady === false ? "Waiting for webcam — reconnecting…"
+                    : selectedMode === "airgap" && data.framesRead > 0 ? "Exchanging animated QR codes…"
+                    : selectedMode === "airgap" && frame ? "Face your phone’s QR code toward this computer’s webcam"
                     : frame ? "Scan with VaultysID" : "Starting VaultysID…"
             } catch (error) {
                 frame = ""
@@ -103,6 +106,9 @@ Item {
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
+            width: root.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
             text: root.message
             color: "white"
             style: Text.Outline
