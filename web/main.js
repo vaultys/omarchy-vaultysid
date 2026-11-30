@@ -3,6 +3,7 @@ import { crypto } from "@vaultys/id";
 import { AirgapChannel, QrCodeDisplay, QrScannerCamera } from "@vaultys/wallet-auth/airgap";
 import { openPeerRelay } from "@vaultys/wallet-auth/peerjs";
 import "./style.css";
+import { exchangeAirgapProof } from "./airgap-exchange.mjs";
 
 const [key, profile] = location.hash.slice(1).split(".");
 if (key) history.replaceState(null, "", "/");
@@ -20,6 +21,7 @@ let enrollmentPoll;
 let enrolled = false;
 let approvalSession;
 let framesRead = 0;
+let airgapStage = "";
 
 async function api(path, data = {}, signal) {
   const result = await fetch("/api/" + path, {
@@ -100,18 +102,10 @@ async function offline(attempt, signal) {
       signal.throwIfAborted();
       throw new Error("Could not start the webcam. Check camera access or use PeerJS.");
     }
-    for (let step = 0; step < 2; step++) {
-      const frame = (await channel.receive()).toString("base64");
-      const result = await api("airgap", { id: attempt.id, frame }, signal);
-      if (result.verified) {
-        await channel.close();
-        signal.throwIfAborted();
-        return;
-      }
-      if (!result.reply) break;
-      await channel.send(crypto.Buffer.from(result.reply, "base64"));
-    }
-    throw new Error("VaultysID approval is incomplete.");
+    await exchangeAirgapProof(channel, async frame => {
+      const result = await api("airgap", { id: attempt.id, frame: frame.toString("base64") }, signal);
+      return { verified: result.verified, reply: result.reply && crypto.Buffer.from(result.reply, "base64") };
+    }, signal, stage => { airgapStage = stage; });
   } finally {
     signal.removeEventListener("abort", abort);
     await channel.abort();
@@ -227,6 +221,7 @@ async function runNative() {
     }
     const controller = new AbortController();
     framesRead = 0;
+    airgapStage = "";
     let timer;
     let expires;
     let attempt;
@@ -252,6 +247,7 @@ async function runNative() {
               screen: job.id, frame: image !== frame ? image : undefined, invitation: attempt.url,
               cameraReady: job.mode === "airgap" ? video.readyState >= 2 && !video.paused : undefined,
               framesRead: job.mode === "airgap" ? framesRead : undefined,
+              airgapStage: job.mode === "airgap" ? airgapStage : undefined,
             }, AbortSignal.timeout(1800));
             frame = image;
           }

@@ -40849,6 +40849,7 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 			frame: entry.frame ? `data:image/png;base64,${entry.frame.png.toString("base64")}` : "",
 			cameraReady: entry.cameraReady,
 			framesRead: entry.framesRead,
+			airgapStage: entry.airgapStage,
 			invitation: purpose === "enroll" ? entry.invitation : void 0,
 			...purpose !== "enroll" ? {
 				...progress(entry),
@@ -40975,6 +40976,11 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 				} else {
 					if (typeof data.cameraReady === "boolean") entry.cameraReady = data.cameraReady;
 					if (Number.isSafeInteger(data.framesRead) && data.framesRead >= 0) entry.framesRead = data.framesRead;
+					if ([
+						"receiving-request",
+						"waiting-signature",
+						"verified"
+					].includes(data.airgapStage)) entry.airgapStage = data.airgapStage;
 					if (typeof data.frame === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(data.frame)) {
 						const png = Buffer.from(data.frame.slice(22), "base64");
 						if (png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("Invalid QR frame");
