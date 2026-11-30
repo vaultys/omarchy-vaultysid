@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "vaultys.vaultysid",
   "name": "VaultysID",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Vaultys",
-  "description": "Manage VaultysIDs, enrollment, and m-of-n approval for QR sign-in and unlocking",
+  "description": "Manage VaultysIDs and m-of-n sign-in over PeerJS, offline QR, or Bluetooth LE",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "Widget.qml" },
   "barWidget": {

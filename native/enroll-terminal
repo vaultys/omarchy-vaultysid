@@ -16,7 +16,10 @@ url = "http://localhost:46731/native/screen"
 opener = build_opener(ProxyHandler({}))
 end = time.monotonic() + 145
 shown = ""
-refresh = ""
+mode = sys.argv[1] if len(sys.argv) > 1 else "peerjs"
+if mode not in ("peerjs", "ble"):
+    sys.exit("Choose peerjs or ble for enrollment.")
+refresh = mode
 last_retry = 0
 print("Waiting for the VaultysID enrollment QR code…", file=sys.stderr)
 while time.monotonic() < end:
@@ -43,9 +46,9 @@ while time.monotonic() < end:
         sys.exit("Enrollment is not open. Start enrollment from VaultysID configuration.")
     if state == "failed":
         if last_retry:
-            sys.exit("PeerJS connection failed. Check the network and try enrollment again.")
+            sys.exit("Connection failed. Check Bluetooth or the network and try enrollment again.")
         last_retry = time.monotonic()
-        refresh = "peerjs"
+        refresh = mode
     time.sleep(0.55)
 else:
     sys.exit("Enrollment expired. Run the command again.")

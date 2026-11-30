@@ -11,7 +11,7 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 ln -s "$checkout/examples/direct/node_modules" "$temp/node_modules"
 cp -R web "$temp/web"
-cp broker.mjs "$temp"
+cp broker.mjs ble-transport.mjs "$temp"
 cat > "$temp/build.mjs" <<'BUILD'
 import { createRequire } from "node:module";
 import { resolve } from "node:path";

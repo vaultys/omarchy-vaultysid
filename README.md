@@ -33,11 +33,12 @@ cd omarchy-vaultysid
 For manual installation, run these commands from the project directory on Omarchy while signed in to the Linux user you want to enroll.
 
 ```bash
-sudo pacman -S --needed nodejs chromium curl acl qrencode python
+sudo pacman -S --needed nodejs chromium curl acl qrencode python bluez bluez-utils python-dbus-next
+sudo systemctl enable --now bluetooth.service
 sudo ./install.sh prepare "$(id -un)"
 ```
 
-If enrolling for the first time, run `sudo ./install.sh enroll`. Scan the QR displayed in the terminal and approve in VaultysID. The command associates the verified identity with your Linux account and displays its DID. This one-time terminal flow uses PeerJS. For setup without Internet, pass a known DID or fingerprint as the final argument to `prepare`.
+If enrolling for the first time, run `sudo ./install.sh enroll`. Scan the QR displayed in the terminal and approve in VaultysID. The command associates the verified identity with your Linux account and displays its DID. Terminal enrollment uses PeerJS by default; use `sudo ./install.sh enroll "My phone" ble` to enroll over Bluetooth without Internet. For setup without either connection, pass a known DID or fingerprint as the final argument to `prepare`.
 
 Activate the screens you use.
 
@@ -63,7 +64,7 @@ Use a **1-of-n** policy to let any allowed VaultysID connect. For **m-of-n**, en
 
 Approvals expire after five minutes and are scoped to login or unlocking. Returning to the password panel, changing the QR connection mode, or restarting the broker discards native partial approvals. Changing the ID list or threshold restarts the verifier and invalidates outstanding approvals and PAM codes. The threshold applies to VaultysID QR authentication; the existing Linux password and other stock authentication methods remain available.
 
-QR enrollment opens a temporary enrollment window through the root-only management socket. Scan the terminal QR and approve with the new VaultysID; its DID is added only after the proof is verified. QR login is paused while this window is open. Cancelling or timing out closes the window without adding an ID. A duplicate enrollment leaves the existing policy intact.
+QR enrollment opens a temporary enrollment window through the root-only management socket. Choose PeerJS or BLE in the configuration menu, scan the terminal QR, and approve with the new VaultysID; its DID is added only after the proof is verified. QR login is paused while this window is open. Cancelling or timing out closes the window without adding an ID. A duplicate enrollment leaves the existing policy intact.
 
 The same operations are available individually:
 
@@ -71,6 +72,7 @@ The same operations are available individually:
 | --- | --- |
 | `vaultys-omarchy list-ids` | List allowed identities and m-of-n policy |
 | `vaultys-omarchy enroll "Work phone"` | Verify and add an identity by QR |
+| `vaultys-omarchy enroll "Work phone" ble` | Verify and add an identity over Bluetooth LE |
 | `vaultys-omarchy add-id FULL_DID "Backup"` | Add a known DID or complete fingerprint |
 | `vaultys-omarchy rename-id FULL_DID "New name"` | Rename an identity |
 | `vaultys-omarchy threshold 2` | Require two distinct approvals |
@@ -82,6 +84,7 @@ The threshold must be between 1 and n. Lower it before removing an ID if removal
 
 - **PeerJS** is the initial mode. Both devices need signaling and WebRTC connectivity. The default PeerServer is `0.peerjs.com`. Set `peerHost` in `/etc/vaultys-omarchy/account.json` to use a different secure PeerServer and restart the broker and runner.
 - **Use offline QR** starts the webcam and shows the animated invitation. Scan it in VaultysID, approve, and face both devices toward each other. On a VM, the guest needs access to the webcam.
+- **Use Bluetooth** shows a static, one-time QR invitation. Scan it in the native VaultysID app and approve; the challenge and signed reply travel over encrypted BLE, with no Internet or computer webcam required. Login, unlocking, and enrollment use the same allowed IDs and m-of-n policy as the other connections.
 - To restore Omarchy’s stock screens and PAM, run `sudo /usr/local/bin/vaultys-omarchy stop`. This also works from a text console without the original checkout or plugin. You can also use `sudo ./install.sh stop` from the project folder. For password recovery alone, run `sudo /usr/local/lib/vaultys-omarchy/pam-config disable omarchy-lock-password sddm omarchy-login`.
 - Logs are available with `sudo journalctl -b -u vaultys-omarchy.service -u vaultys-omarchy-runner.service -n 80 --no-pager`.
 - An Omarchy update can replace its theme or lock files. Run `enable-native` again if needed. A password remains usable while the package reloads.
@@ -89,6 +92,10 @@ The threshold must be between 1 and n. Lower it before removing an ID if removal
 The initial offline invitation stays still until the computer reads a QR frame from your phone. After approving on the phone, face the phone's QR toward the computer's webcam while keeping the computer's QR in the phone camera's view. **Face your phone’s QR code toward this computer’s webcam** means no matching phone frame has been decoded yet; **Exchanging animated QR codes…** means the return path is working. The camera light alone confirms access, but does not confirm that a phone frame has been decoded. Native screens receive the actual PNG with each update, so advancing frames cannot expire during a separate image download.
 
 After the challenge is sent, **Waiting for signed reply** means the computer needs to read the phone's final QR. **Signature verified — finishing connection…** means the cryptographic proof passed and the computer is showing the final transport acknowledgements. Reading the signed reply continues while the outgoing challenge awaits acknowledgement, so a missing acknowledgement cannot block proof verification.
+
+Bluetooth requires a powered adapter supporting BLE peripheral advertising inside Omarchy. Setup installs `bluez`, `bluez-utils`, and `python-dbus-next` and enables the Bluetooth service. Turn Bluetooth on before locking the computer. In a VM, the adapter must be visible to the guest, typically through USB passthrough; the Mac's host radio alone is insufficient. Check guest adapter visibility with `bluetoothctl list` and `bluetoothctl show`. If BLE is unavailable or disconnected, choose PeerJS or offline QR instead.
+
+The Linux helper uses BlueZ's GATT/advertising APIs under the broker service account. It keeps BlueZ running alongside ordinary Bluetooth devices and does not grant raw-radio capabilities to Node. It registers a fresh service UUID derived from the QR session key, with encrypted `MORE`/`LAST` packets and the RX/TX characteristics used by WalletID's native BLE channel. It targets `vaultys://ble`, rather than the older `vaultys://bluetooth` Nordic UART demo protocol. The protocol reference is WalletID revision `3ab47e9501bf8800b9b2f1197d78c2e8adaef0eb`, particularly `src/lib/channels/proximity/{bleLink,proximityChannel}.ts` and the Android/iOS `BleTransport` implementations. Cancellation, expiry, or completion unregisters the temporary service; a valid signature is always required before PAM approval.
 
 Update the plugin with `omarchy plugin update vaultys.vaultysid`, then click the logo and choose **Install/update system files from this checkout** when offered. Plugin updates alone do not modify the installed services. After updating the QML adapters, use configuration to enable your screens again, then sign out and back in. To remove the integration, run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
 
@@ -100,10 +107,11 @@ Requires Node.js 22.13 or newer and access to a compatible Vaultys `wallet-auth`
 
 ```bash
 ./build.sh /path/to/vaultys-wallet-auth
-WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth node --test test/broker.test.mjs
+WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth node --test test/broker.test.mjs test/ble-transport.test.mjs
 node --test test/airgap-exchange.test.mjs
 python3 test/account-config.test.py
 python3 test/patch-screens.test.py
+python3 test/ble-peripheral.test.py
 ```
 
 An optional browser regression test exercises the built headless runner with a simulated webcam. It renders and decodes actual QR images in both directions, then checks that the broker delivers changing frames and a verified approval to the native screen. Set `VAULTYS_BROWSER_TEST_DEPS` to a directory with `playwright-core`, `jsqr`, `pngjs`, and `qrcode` installed, and use an existing Chrome/Chromium executable:
@@ -112,10 +120,10 @@ An optional browser regression test exercises the built headless runner with a s
 WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth \
 VAULTYS_BROWSER_TEST_DEPS=/path/to/browser-test-dependencies \
 CHROMIUM_EXECUTABLE=/path/to/chromium \
-node --test test/native-airgap.test.mjs
+node --test test/native-airgap.test.mjs test/native-ble.test.mjs
 ```
 
-This verifies the browser, optical transport, and native frame payload, including final signature delivery with missing optical acknowledgements; live Qt rendering and real webcam conditions still require an Omarchy machine.
+This verifies the browser, optical transport, and native frame payload, including final signature delivery with missing optical acknowledgements. The BLE browser test uses a software GATT link and verifies that the static invitation leads to authentication without opening the webcam. The Python BLE suite requires `dbus-next` and tests the helper's GATT interfaces and registration cleanup against a simulated BlueZ service. Real BLE radio/phone interoperability, live Qt rendering, and real webcam conditions still require an Omarchy machine.
 
 `dist/` is tracked to make a repository URL install self-contained. After changing the broker, web client, or wallet-auth dependency, rebuild, run the tests, and include the updated bundle and `dist/WALLET-AUTH-REVISION` in the same commit. `build.sh` requires a developer checkout of wallet-auth; end users do not need access to it. Validate the shell plugin on Omarchy with `omarchy plugin validate .`. The plugin targets the interface documented in [Omarchy's shell plugin guide](https://github.com/omacom/omarchy/blob/quattro/manual/32-shell-plugins.md).
 

@@ -7,7 +7,7 @@ if [[ $# == 0 ]]; then
     set -- --help
 fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    printf '%s\n' 'Usage: vaultys-omarchy {configure|list-ids|enroll [NAME]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
+    printf '%s\n' 'Usage: vaultys-omarchy {configure|list-ids|enroll [NAME] [peerjs|ble]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
         'From a source checkout, run ./setup.sh for guided installation.'
     exit 0
 fi
@@ -61,6 +61,7 @@ case ${1:-} in
         for program in chromium curl node python3 qrencode setfacl systemctl useradd; do
             [[ -x /usr/bin/$program ]] || die "Missing $program. See README.md for dependencies."
         done
+        /usr/bin/python3 -I -c 'import dbus_next' || die "Install python-dbus-next (or run ./setup.sh) for Bluetooth support."
         [[ -f dist/broker.mjs && -f dist/web/index.html ]] || die "Use the release archive or build dist first."
         username=$2
         [[ $username =~ ^[a-z_][a-z0-9_-]{0,31}$ && $username != vaultys-qr && $username != vaultys-broker ]] ||
@@ -78,7 +79,7 @@ case ${1:-} in
         touch "$config/installed-accounts"
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
-        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage} "$lib/"
+        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,ble-peripheral} "$lib/"
         install -m 0755 install.sh "$lib/install.sh"
         install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
         install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"
@@ -118,13 +119,15 @@ case ${1:-} in
         printf '%s\n' 'VaultysID services are ready. Run sudo vaultys-omarchy configure to manage IDs, approval policy, and screens.'
         ;;
     enroll)
-        [[ $# == 1 || $# == 2 ]] || die "Usage: vaultys-omarchy enroll [NAME]"
+        [[ $# -ge 1 && $# -le 3 ]] || die "Usage: vaultys-omarchy enroll [NAME] [peerjs|ble]"
+        enrollment_mode=${3:-peerjs}
+        [[ $enrollment_mode == peerjs || $enrollment_mode == ble ]] || die "Choose peerjs or ble for terminal enrollment."
         account_config require-prepared
         start_services
         /usr/bin/node "$lib/broker.mjs" begin-enrollment
         # Closing the root-only enrollment window also clears any unfinished proof.
         trap '/usr/bin/node "$lib/broker.mjs" end-enrollment || true' EXIT
-        did=$("$lib/enroll-terminal")
+        did=$("$lib/enroll-terminal" "$enrollment_mode")
         account_config add "$did" "${2:-}"
         /usr/bin/node "$lib/broker.mjs" end-enrollment
         trap - EXIT
@@ -226,6 +229,6 @@ case ${1:-} in
         systemctl daemon-reload
         ;;
     *)
-        die "Usage: sudo ./install.sh {prepare USER [DID]|configure|list-ids|enroll [NAME]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}"
+        die "Usage: sudo ./install.sh {prepare USER [DID]|configure|list-ids|enroll [NAME] [peerjs|ble]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}"
         ;;
 esac

@@ -5,7 +5,8 @@ import { connect, createServer as unixServer } from "node:net";
 import { join } from "node:path";
 import { hostname } from "node:os";
 import { pathToFileURL } from "node:url";
-import { VaultysId } from "@vaultys/id";
+import { CryptoChannel, VaultysId } from "@vaultys/id";
+import { BleChannel } from "./ble-transport.mjs";
 import { addAppIdentity, WalletExchange } from "@vaultys/wallet-auth";
 import { WalletAuthServer } from "@vaultys/wallet-auth/server";
 
@@ -49,6 +50,7 @@ const makeCode = (prefix) => prefix + randomInt(100_000_000).toString().padStart
 const now = () => performance.now();
 
 export function createBroker({ identity, username, expectedDid = null, allowedIds, approvalThreshold = 1, key, webDir, peerHost, nativeKeys,
+  bleFactory = options => new BleChannel({ ...options, cipher: CryptoChannel }),
   origin = "http://localhost:46731", machineName = hostname().replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 24),
 }) {
   if (!USER.test(username) || ["root", "vaultys-qr", "vaultys-broker"].includes(username)) throw new Error("Invalid local account");
@@ -82,9 +84,16 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
     if (current.purpose !== "enroll" && !allowed.has(wallet.did)) throw new Error("Wallet is not allowed");
     current.wallet = wallet;
   }
-  const modes = ["peerjs", "airgap"];
+  const modes = ["peerjs", "airgap", "ble"];
+  let bleClosing = Promise.resolve();
 
   function clearAttempt() {
+    if (attempt?.ble) {
+      clearTimeout(attempt.bleTimer);
+      const attemptBle = attempt.ble;
+      const closing = Promise.resolve().then(() => attemptBle.close()).catch(() => {});
+      bleClosing = Promise.all([bleClosing, closing]).then(() => {});
+    }
     if (attempt?.peer) peers[attempt.purpose].cancel(attempt.peer.id, attempt.id);
     attempt = undefined;
   }
@@ -127,7 +136,7 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
       // after the animation has already evicted that frame from the short cache.
       frame: entry.frame ? `data:image/png;base64,${entry.frame.png.toString("base64")}` : "",
       cameraReady: entry.cameraReady, framesRead: entry.framesRead,
-      airgapStage: entry.airgapStage,
+      airgapStage: entry.airgapStage, bleState: entry.bleState,
       invitation: purpose === "enroll" ? entry.invitation : undefined,
       ...(purpose !== "enroll" ? { ...progress(entry), duplicate: Boolean(entry.duplicate) } : {}),
     });
@@ -281,7 +290,7 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
             session = approvalSession = { id: nonce(), purpose, approvals: new Set(), deadline: now() + 300_000 };
           }
         }
-        const current = { id: nonce(), purpose, deadline: Math.min(now() + ttl, session?.deadline ?? Infinity), session };
+        const current = { id: nonce(), purpose, mode, deadline: Math.min(now() + ttl, session?.deadline ?? Infinity), session };
         if (nativeKeys) { current.screen = entry; entry.state = "running"; }
         attempt = current;
         const expected = purpose !== "enroll" && allowed.size === 1 ? ids[0] : undefined;
@@ -295,6 +304,54 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
           return send(response, 200, { id: current.id, ttl, url: peer.url, peer: peer.peer });
         }
         current.exchange = new WalletExchange(app, ttl, expected);
+        if (mode === "ble") {
+          const bluetoothKey = nonce();
+          current.ble = bleFactory({ key: bluetoothKey, onState: state => {
+            current.bleState = state;
+            if (current.screen) current.screen.bleState = state;
+          } });
+          current.bleTimer = setTimeout(() => { if (attempt === current) clearAttempt(); }, Math.max(0, current.deadline - now()));
+          current.bleTimer.unref?.();
+          try {
+            await bleClosing;
+            if (activeAttempt() !== current) throw new Error("Bluetooth approval cancelled");
+            await current.ble.start();
+            if (activeAttempt() !== current) throw new Error("Bluetooth approval cancelled");
+          } catch (error) {
+            if (attempt === current) clearAttempt();
+            throw error;
+          }
+          // The radio moves encrypted messages; only this verifier can approve a DID.
+          current.bleTask = (async () => {
+            try {
+              for (let step = 0; step < 2; step++) {
+                const frame = await current.ble.receive();
+                if (activeAttempt() !== current) throw new Error("Bluetooth approval expired");
+                const result = await current.exchange.advance(frame);
+                if (activeAttempt() !== current) throw new Error("Bluetooth approval expired");
+                if (result.wallet) {
+                  acceptWallet(current, result.wallet);
+                  current.bleState = "verified";
+                  if (current.screen) current.screen.bleState = "verified";
+                  return;
+                }
+                await current.ble.send(result.reply);
+              }
+              throw new Error("Bluetooth approval incomplete");
+            } catch {
+              current.bleError = true;
+              current.bleState = "failed";
+              if (attempt === current && current.screen) current.screen.bleState = "failed";
+            } finally {
+              // Keep registration cleanup serialized with the next BLE attempt.
+              const closing = current.ble.close().catch(() => {});
+              bleClosing = Promise.all([bleClosing, closing]).then(() => {});
+              await closing;
+            }
+          })();
+          const invitation = addAppIdentity(`vaultys://ble?key=${bluetoothKey}`, app, label(purpose));
+          return send(response, 200, { id: current.id, ttl, invitation });
+        }
         const invitation = addAppIdentity("vaultys://airgap", app, label(purpose));
         return send(response, 200, { id: current.id, ttl, invitation });
       }
@@ -313,6 +370,9 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
       }
       const current = activeAttempt();
       if (!current || current.id !== data.id) return send(response, 409, { error: "Approval expired" });
+      if (path === "/api/status" && current.ble) {
+        return send(response, 200, { state: current.wallet ? "verified" : current.bleError ? "refused" : "waiting", transport: current.bleState });
+      }
       if (path === "/api/status" && current.peer) {
         if (current.wallet) return send(response, 200, { state: "verified" });
         const state = peers[current.purpose].status(current.peer.id, current.id);
@@ -322,7 +382,7 @@ export function createBroker({ identity, username, expectedDid = null, allowedId
         acceptWallet(current, wallet);
         return send(response, 200, { state });
       }
-      if (path === "/api/airgap" && current.exchange && !current.busy && !current.wallet) {
+      if (path === "/api/airgap" && current.mode === "airgap" && current.exchange && !current.busy && !current.wallet) {
         if (typeof data.frame !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.frame)) throw new Error("Invalid wallet message");
         current.busy = true;
         try {

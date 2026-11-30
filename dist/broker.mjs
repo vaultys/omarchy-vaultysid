@@ -6,6 +6,9 @@ import { connect, createServer as createServer$1 } from "node:net";
 import { join } from "node:path";
 import { hostname } from "node:os";
 import { pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { createInterface } from "node:readline";
 // \0rolldown/runtime.js
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -40491,8 +40494,210 @@ var require_node = /* @__PURE__ */ __commonJSMin(((exports, module, this$1) => {
 	exports.Buffer = crypto.Buffer;
 	if (typeof Symbol.dispose === "undefined") Symbol.dispose = Symbol("Symbol.dispose");
 }));
-// ../../../../../../../Users/fxthoorens/Documents/GitHub/vaultys-wallet-auth/packages/wallet-auth/dist/index.js
+// ble-transport.mjs
 var import_node = require_node();
+function bleServiceUuid(key) {
+	if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("Invalid Bluetooth session key");
+	const hex = createHash("sha256").update(`vaultys-ble/${key}`).digest("hex").slice(0, 32);
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+var BluezDriver = class extends EventEmitter {
+	constructor({ spawnProcess = spawn } = {}) {
+		super();
+		this.spawnProcess = spawnProcess;
+		this.pending = /* @__PURE__ */ new Map();
+		this.sequence = 0;
+		this.closed = false;
+	}
+	async start(service) {
+		this.child = this.spawnProcess("/usr/bin/python3", ["-I", "/usr/local/lib/vaultys-omarchy/ble-peripheral"], { stdio: [
+			"pipe",
+			"pipe",
+			"pipe"
+		] });
+		this.child.on("error", (error) => this.fail(error));
+		this.child.on("exit", () => {
+			if (!this.closed) this.fail(/* @__PURE__ */ new Error("Bluetooth helper stopped"));
+		});
+		this.child.stderr.resume();
+		this.child.stdin.on("error", (error) => this.fail(error));
+		this.lines = createInterface({ input: this.child.stdout });
+		this.lines.on("line", (line) => {
+			try {
+				if (line.length > 4096) throw new Error("Oversized Bluetooth event");
+				const event = JSON.parse(line);
+				if (event.state === "error") {
+					if (typeof event.code === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(event.code)) console.error(`VaultysID Bluetooth: ${event.code}`);
+					return this.fail(/* @__PURE__ */ new Error("Bluetooth adapter unavailable; check Bluetooth is enabled and supports BLE advertising"));
+				}
+				if (event.state === "disconnected") return this.fail(/* @__PURE__ */ new Error("Bluetooth disconnected"));
+				if (event.state === "sent") {
+					this.pending.get(event.id)?.resolve();
+					this.pending.delete(event.id);
+				} else if (event.state === "data") {
+					if (typeof event.packet !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(event.packet) || event.packet.length > 684) throw new Error("Invalid Bluetooth packet");
+					this.emit("data", Buffer.from(event.packet, "base64"));
+				} else if (["ready", "connected"].includes(event.state)) this.emit(event.state);
+			} catch (error) {
+				this.fail(error);
+			}
+		});
+		const ready = once(this, "ready");
+		const failure = once(this, "failure").then(([error]) => {
+			throw error;
+		});
+		const timeout = setTimeout(() => this.fail(/* @__PURE__ */ new Error("Bluetooth adapter did not become ready")), 4e3);
+		this.write({ service });
+		try {
+			await Promise.race([ready, failure]);
+		} finally {
+			clearTimeout(timeout);
+		}
+	}
+	write(value) {
+		if (this.failure) throw this.failure;
+		if (!this.child || this.closed || !this.child.stdin.writable) throw new Error("Bluetooth helper is closed");
+		this.child.stdin.write(JSON.stringify(value) + "\n");
+	}
+	send(packet) {
+		return new Promise((resolve, reject) => {
+			const id = ++this.sequence;
+			this.pending.set(id, {
+				resolve,
+				reject
+			});
+			try {
+				this.write({
+					id,
+					packet: Buffer.from(packet).toString("base64")
+				});
+			} catch (error) {
+				this.pending.delete(id);
+				reject(error);
+			}
+		});
+	}
+	fail(error) {
+		if (this.closed || this.failure) return;
+		this.failure = error;
+		for (const pending of this.pending.values()) pending.reject(error);
+		this.pending.clear();
+		this.emit("failure", error);
+	}
+	async close() {
+		if (this.closed) return;
+		this.fail(/* @__PURE__ */ new Error("Bluetooth closed"));
+		this.closed = true;
+		for (const pending of this.pending.values()) pending.reject(/* @__PURE__ */ new Error("Bluetooth closed"));
+		this.pending.clear();
+		this.lines?.close();
+		if (this.child?.pid && this.child.exitCode === null && this.child.signalCode === null) {
+			const exited = once(this.child, "exit").catch(() => {});
+			this.child.kill("SIGTERM");
+			const kill = setTimeout(() => this.child.kill("SIGKILL"), 1500);
+			try {
+				await exited;
+			} finally {
+				clearTimeout(kill);
+			}
+		}
+	}
+};
+var BleChannel = class {
+	constructor({ key, cipher, driver = new BluezDriver(), onState = () => {} }) {
+		this.key = key;
+		this.service = bleServiceUuid(key);
+		this.secret = Buffer.from(key, "hex");
+		this.cipher = cipher;
+		this.driver = driver;
+		this.onState = onState;
+		this.inbox = [];
+		this.waiters = [];
+		this.partial = [];
+		this.length = 0;
+		this.chain = Promise.resolve();
+		driver.on("data", (packet) => {
+			try {
+				this.read(packet);
+			} catch (error) {
+				this.fail(error);
+			}
+		});
+		driver.on("connected", () => onState("connected"));
+		driver.on("failure", (error) => this.fail(error));
+	}
+	async start() {
+		this.onState("starting");
+		await this.driver.start(this.service);
+		if (this.failure) throw this.failure;
+		if (this.closed) throw new Error("Bluetooth cancelled");
+		this.onState("advertising");
+	}
+	read(packet) {
+		if (this.closed || this.failure || this.peerClosed) return;
+		if (!packet.length || packet.length > 512 || ![
+			0,
+			1,
+			2
+		].includes(packet[0]) || (packet[0] === 2 ? packet.length !== 1 : packet.length < 2)) throw new Error("Invalid Bluetooth packet");
+		if (packet[0] === 2) {
+			this.peerClosed = true;
+			for (const waiter of this.waiters.splice(0)) waiter.reject(/* @__PURE__ */ new Error("Bluetooth peer closed"));
+			return;
+		}
+		this.length += packet.length - 1;
+		if (this.length > 64e3) throw new Error("Bluetooth message too large");
+		this.partial.push(packet.subarray(1));
+		if (packet[0] === 0) return;
+		const sealed = Buffer.concat(this.partial);
+		this.partial = [];
+		this.length = 0;
+		const message = Buffer.from(this.cipher.decrypt(sealed, this.secret));
+		const waiter = this.waiters.shift();
+		if (waiter) waiter.resolve(message);
+		else {
+			if (this.inbox.length >= 2) throw new Error("Too many Bluetooth messages");
+			this.inbox.push(message);
+		}
+	}
+	receive() {
+		if (this.closed) return Promise.reject(/* @__PURE__ */ new Error("Bluetooth closed"));
+		if (this.inbox.length) return Promise.resolve(this.inbox.shift());
+		if (this.failure) return Promise.reject(this.failure);
+		if (this.peerClosed) return Promise.reject(/* @__PURE__ */ new Error("Bluetooth peer closed"));
+		return new Promise((resolve, reject) => this.waiters.push({
+			resolve,
+			reject
+		}));
+	}
+	send(data) {
+		const send = async () => {
+			if (this.closed || this.failure) throw this.failure ?? /* @__PURE__ */ new Error("Bluetooth closed");
+			const sealed = Buffer.from(this.cipher.encrypt(Buffer.from(data), this.secret));
+			if (sealed.length > 64e3) throw new Error("Bluetooth message too large");
+			for (let offset = 0; offset < sealed.length; offset += 19) await this.driver.send(Buffer.concat([Buffer.from([offset + 19 >= sealed.length ? 1 : 0]), sealed.subarray(offset, offset + 19)]));
+		};
+		const result = this.chain.then(send);
+		this.chain = result.catch(() => {});
+		return result;
+	}
+	fail(error) {
+		if (this.failure || this.closed) return;
+		this.failure = error;
+		this.partial = [];
+		for (const waiter of this.waiters.splice(0)) waiter.reject(error);
+		this.onState("failed");
+	}
+	async close() {
+		if (this.closed) return;
+		this.closed = true;
+		for (const waiter of this.waiters.splice(0)) waiter.reject(/* @__PURE__ */ new Error("Bluetooth closed"));
+		this.inbox = [];
+		this.partial = [];
+		await this.driver.close();
+	}
+};
+// ../../../../../../../Users/fxthoorens/Documents/GitHub/vaultys-wallet-auth/packages/wallet-auth/dist/index.js
 const { Buffer: Buffer$2 } = import_node.crypto;
 const DEFAULT_WALLET_URL = "https://wallet.vaultys.net";
 const DEFAULT_PEERJS_HOST = "0.peerjs.com";
@@ -40752,7 +40957,10 @@ function send(response, status, value, type = "application/json") {
 const nonce = () => randomBytes(32).toString("hex");
 const makeCode = (prefix) => prefix + randomInt(1e8).toString().padStart(8, "0") + randomInt(1e8).toString().padStart(8, "0");
 const now = () => performance.now();
-function createBroker({ identity, username, expectedDid = null, allowedIds, approvalThreshold = 1, key, webDir, peerHost, nativeKeys, origin = "http://localhost:46731", machineName = hostname().replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 24) }) {
+function createBroker({ identity, username, expectedDid = null, allowedIds, approvalThreshold = 1, key, webDir, peerHost, nativeKeys, bleFactory = (options) => new BleChannel({
+	...options,
+	cipher: import_node.CryptoChannel
+}), origin = "http://localhost:46731", machineName = hostname().replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 24) }) {
 	if (!USER.test(username) || [
 		"root",
 		"vaultys-qr",
@@ -40796,8 +41004,19 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 		if (current.purpose !== "enroll" && !allowed.has(wallet.did)) throw new Error("Wallet is not allowed");
 		current.wallet = wallet;
 	}
-	const modes = ["peerjs", "airgap"];
+	const modes = [
+		"peerjs",
+		"airgap",
+		"ble"
+	];
+	let bleClosing = Promise.resolve();
 	function clearAttempt() {
+		if (attempt?.ble) {
+			clearTimeout(attempt.bleTimer);
+			const attemptBle = attempt.ble;
+			const closing = Promise.resolve().then(() => attemptBle.close()).catch(() => {});
+			bleClosing = Promise.all([bleClosing, closing]).then(() => {});
+		}
 		if (attempt?.peer) peers[attempt.purpose].cancel(attempt.peer.id, attempt.id);
 		attempt = void 0;
 	}
@@ -40850,6 +41069,7 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 			cameraReady: entry.cameraReady,
 			framesRead: entry.framesRead,
 			airgapStage: entry.airgapStage,
+			bleState: entry.bleState,
 			invitation: purpose === "enroll" ? entry.invitation : void 0,
 			...purpose !== "enroll" ? {
 				...progress(entry),
@@ -41019,6 +41239,7 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 				const current = {
 					id: nonce(),
 					purpose,
+					mode,
 					deadline: Math.min(now() + ttl, session?.deadline ?? Infinity),
 					session
 				};
@@ -41047,6 +41268,61 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 					});
 				}
 				current.exchange = new WalletExchange(app, ttl, expected);
+				if (mode === "ble") {
+					const bluetoothKey = nonce();
+					current.ble = bleFactory({
+						key: bluetoothKey,
+						onState: (state) => {
+							current.bleState = state;
+							if (current.screen) current.screen.bleState = state;
+						}
+					});
+					current.bleTimer = setTimeout(() => {
+						if (attempt === current) clearAttempt();
+					}, Math.max(0, current.deadline - now()));
+					current.bleTimer.unref?.();
+					try {
+						await bleClosing;
+						if (activeAttempt() !== current) throw new Error("Bluetooth approval cancelled");
+						await current.ble.start();
+						if (activeAttempt() !== current) throw new Error("Bluetooth approval cancelled");
+					} catch (error) {
+						if (attempt === current) clearAttempt();
+						throw error;
+					}
+					current.bleTask = (async () => {
+						try {
+							for (let step = 0; step < 2; step++) {
+								const frame = await current.ble.receive();
+								if (activeAttempt() !== current) throw new Error("Bluetooth approval expired");
+								const result = await current.exchange.advance(frame);
+								if (activeAttempt() !== current) throw new Error("Bluetooth approval expired");
+								if (result.wallet) {
+									acceptWallet(current, result.wallet);
+									current.bleState = "verified";
+									if (current.screen) current.screen.bleState = "verified";
+									return;
+								}
+								await current.ble.send(result.reply);
+							}
+							throw new Error("Bluetooth approval incomplete");
+						} catch {
+							current.bleError = true;
+							current.bleState = "failed";
+							if (attempt === current && current.screen) current.screen.bleState = "failed";
+						} finally {
+							const closing = current.ble.close().catch(() => {});
+							bleClosing = Promise.all([bleClosing, closing]).then(() => {});
+							await closing;
+						}
+					})();
+					const invitation = addAppIdentity(`vaultys://ble?key=${bluetoothKey}`, app, label(purpose));
+					return send(response, 200, {
+						id: current.id,
+						ttl,
+						invitation
+					});
+				}
 				const invitation = addAppIdentity("vaultys://airgap", app, label(purpose));
 				return send(response, 200, {
 					id: current.id,
@@ -41069,6 +41345,10 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 			}
 			const current = activeAttempt();
 			if (!current || current.id !== data.id) return send(response, 409, { error: "Approval expired" });
+			if (path === "/api/status" && current.ble) return send(response, 200, {
+				state: current.wallet ? "verified" : current.bleError ? "refused" : "waiting",
+				transport: current.bleState
+			});
 			if (path === "/api/status" && current.peer) {
 				if (current.wallet) return send(response, 200, { state: "verified" });
 				const state = peers[current.purpose].status(current.peer.id, current.id);
@@ -41078,7 +41358,7 @@ function createBroker({ identity, username, expectedDid = null, allowedIds, appr
 				acceptWallet(current, wallet);
 				return send(response, 200, { state });
 			}
-			if (path === "/api/airgap" && current.exchange && !current.busy && !current.wallet) {
+			if (path === "/api/airgap" && current.mode === "airgap" && current.exchange && !current.busy && !current.wallet) {
 				if (typeof data.frame !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.frame)) throw new Error("Invalid wallet message");
 				current.busy = true;
 				try {

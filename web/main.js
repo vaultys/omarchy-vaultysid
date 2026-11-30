@@ -113,6 +113,23 @@ async function offline(attempt, signal) {
   }
 }
 
+async function bluetooth(attempt, signal) {
+  video.hidden = true;
+  await QRCode.toCanvas(qr, attempt.invitation, { width: 640, margin: 4, errorCorrectionLevel: "M" });
+  qr.removeAttribute("style");
+  exchange.hidden = false;
+  while (true) {
+    signal.throwIfAborted();
+    const result = await api("status", { id: attempt.id }, signal);
+    if (result.state === "verified") return;
+    if (result.state !== "waiting") throw new Error("Bluetooth approval failed or disconnected. Start again or choose another connection.");
+    status.textContent = result.transport === "connected"
+      ? "Bluetooth connected. Approve on your phone."
+      : "Scan this QR with the native VaultysID app to connect over Bluetooth.";
+    await pause(signal);
+  }
+}
+
 function resetApproval(message) {
   clearTimeout(expiry);
   clearInterval(enrollmentPoll);
@@ -144,6 +161,7 @@ async function start(mode) {
     attempt = await api("start", { mode, purpose, session: approvalSession }, signal);
     timeout = setTimeout(() => controller.abort(new Error("Approval expired. Start again.")), attempt.ttl);
     if (mode === "peerjs") await online(attempt, controller);
+    else if (mode === "ble") await bluetooth(attempt, signal);
     else await offline(attempt, signal);
     const result = await api("finish", { id: attempt.id }, signal);
     if (result.pending) {
@@ -244,7 +262,7 @@ async function runNative() {
           // Also publish camera progress when the invitation itself is unchanged.
           if (image !== frame || job.mode === "airgap") {
             await api("native/report", {
-              screen: job.id, frame: image !== frame ? image : undefined, invitation: attempt.url,
+              screen: job.id, frame: image !== frame ? image : undefined, invitation: attempt.url || attempt.invitation,
               cameraReady: job.mode === "airgap" ? video.readyState >= 2 && !video.paused : undefined,
               framesRead: job.mode === "airgap" ? framesRead : undefined,
               airgapStage: job.mode === "airgap" ? airgapStage : undefined,
@@ -258,6 +276,7 @@ async function runNative() {
         }
       }, 190);
       if (job.mode === "peerjs") await online(attempt, controller);
+      else if (job.mode === "ble") await bluetooth(attempt, controller.signal);
       else await offline(attempt, controller.signal);
       await api("finish", { id: attempt.id }, controller.signal);
     } catch {

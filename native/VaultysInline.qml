@@ -59,8 +59,11 @@ Item {
                 approvals = data.approvals || 0
                 requiredApprovals = data.required || 1
                 if (frame !== (data.frame || "")) frame = data.frame || ""
-                message = data.state === "failed" ? "QR connection unavailable"
+                message = data.state === "failed" ? (selectedMode === "ble" ? "Bluetooth unavailable or disconnected" : "QR connection unavailable")
                     : data.duplicate ? "Already approved — use a different VaultysID"
+                    : selectedMode === "ble" && data.bleState === "verified" ? "Bluetooth signature verified"
+                    : selectedMode === "ble" && data.bleState === "connected" ? "Bluetooth connected — approve on your phone"
+                    : selectedMode === "ble" ? "Scan with VaultysID to connect over Bluetooth"
                     : selectedMode === "airgap" && data.airgapStage === "verified" ? "Signature verified — finishing connection…"
                     : selectedMode === "airgap" && data.cameraReady === false ? "Waiting for webcam — reconnecting…"
                     : selectedMode === "airgap" && data.airgapStage === "waiting-signature" ? "Waiting for signed reply — face your phone’s QR toward the webcam"
@@ -153,6 +156,32 @@ Item {
                 anchors.fill: parent
                 onClicked: {
                     root.queuedMode = root.selectedMode === "airgap" ? "peerjs" : "airgap"
+                    root.frame = ""
+                    root.poll()
+                }
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            color: "#23242d"
+            radius: 4
+            width: bluetoothLabel.implicitWidth + (root.largeControls ? 32 : 20)
+            height: root.largeControls ? 42 : 27
+            visible: !root.handedOff
+            Accessible.role: Accessible.Button
+            Accessible.name: bluetoothLabel.text
+            Text {
+                id: bluetoothLabel
+                anchors.centerIn: parent
+                color: "white"
+                font.pixelSize: root.largeControls ? 15 : 12
+                text: root.selectedMode === "ble" ? "Use PeerJS" : "Use Bluetooth"
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    root.queuedMode = root.selectedMode === "ble" ? "peerjs" : "ble"
                     root.frame = ""
                     root.poll()
                 }

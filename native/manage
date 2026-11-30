@@ -24,7 +24,8 @@ while true; do
     case $choice in
         1)
             read -r -p 'Name for this VaultysID: ' name
-            run enroll "$name"
+            read -r -p 'Connection (peerjs or ble) [peerjs]: ' mode
+            run enroll "$name" "${mode:-peerjs}"
             ;;
         2)
             read -r -p 'Full DID or fingerprint: ' did

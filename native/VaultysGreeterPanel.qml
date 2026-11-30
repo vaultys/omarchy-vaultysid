@@ -58,7 +58,7 @@ Item {
             height: implicitHeight
             listening: root.showVaultys && root.authenticationEnabled
             largeControls: true
-            qrSize: Math.floor(Math.max(80, Math.min(560, parent.width - 36, parent.height - 135, root.height * 0.68)))
+            qrSize: Math.floor(Math.max(80, Math.min(560, parent.width - 36, parent.height - 190, root.height * 0.68)))
             onApproved: function(username, response) { root.approved(username, response) }
         }
     }

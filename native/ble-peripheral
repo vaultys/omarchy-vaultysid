@@ -1,0 +1,204 @@
+#!/usr/bin/python3 -I
+"""BlueZ GATT pipe for WalletID's native BLE channel; no cryptographic keys here."""
+import asyncio
+import base64
+import json
+import re
+import signal
+import sys
+
+from dbus_next import BusType, DBusError, PropertyAccess, Variant
+from dbus_next.aio import MessageBus
+from dbus_next.service import ServiceInterface, dbus_property, method
+
+ROOT = '/com/vaultys/omarchy/ble'
+SERVICE = ROOT + '/service0'
+RX = SERVICE + '/rx'
+TX = SERVICE + '/tx'
+ADVERTISEMENT = ROOT + '/advertisement0'
+RX_UUID = '8b7e0002-5641-554c-5459-532d424c4500'
+TX_UUID = '8b7e0003-5641-554c-5459-532d424c4500'
+
+
+def emit(state, **values):
+    print(json.dumps(dict(state=state, **values)), flush=True)
+
+
+class Service(ServiceInterface):
+    def __init__(self, uuid):
+        super().__init__('org.bluez.GattService1')
+        self.uuid = uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> 's':
+        return self.uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Primary(self) -> 'b':
+        return True
+
+
+class Characteristic(ServiceInterface):
+    def __init__(self, transmitting):
+        super().__init__('org.bluez.GattCharacteristic1')
+        self.transmitting = transmitting
+        self.notifying = False
+        self.device = None
+        self.value = b''
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> 's':
+        return TX_UUID if self.transmitting else RX_UUID
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Service(self) -> 'o':
+        return SERVICE
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Flags(self) -> 'as':
+        return ['notify'] if self.transmitting else ['write', 'write-without-response']
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Value(self) -> 'ay':
+        return self.value
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Notifying(self) -> 'b':
+        return self.notifying
+
+    @method()
+    def WriteValue(self, value: 'ay', options: 'a{sv}'):
+        if self.transmitting or not value or len(value) > 512 or options.get('offset', Variant('q', 0)).value:
+            raise DBusError('org.bluez.Error.NotPermitted', 'Invalid packet')
+        device = options.get('device')
+        if not device:
+            raise DBusError('org.bluez.Error.NotPermitted', 'Device required')
+        if self.device and self.device != device.value:
+            raise DBusError('org.bluez.Error.NotPermitted', 'A phone is already connected')
+        self.device = device.value
+        emit('data', packet=base64.b64encode(value).decode())
+
+    @method()
+    def StartNotify(self):
+        if not self.transmitting:
+            raise DBusError('org.bluez.Error.NotSupported', 'RX cannot notify')
+        if not self.notifying:
+            self.notifying = True
+            self.emit_properties_changed({'Notifying': True})
+            emit('connected')
+
+    @method()
+    def StopNotify(self):
+        if self.transmitting and self.notifying:
+            self.notifying = False
+            self.emit_properties_changed({'Notifying': False})
+            emit('disconnected')
+
+    def send(self, packet):
+        if not self.transmitting or not self.notifying:
+            raise ValueError('No phone subscribed')
+        self.value = packet
+        self.emit_properties_changed({'Value': packet})
+
+
+class Advertisement(ServiceInterface):
+    def __init__(self, uuid):
+        super().__init__('org.bluez.LEAdvertisement1')
+        self.uuid = uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Type(self) -> 's':
+        return 'peripheral'
+
+    @dbus_property(access=PropertyAccess.READ)
+    def ServiceUUIDs(self) -> 'as':
+        return [self.uuid]
+
+    @method()
+    def Release(self):
+        pass
+
+
+async def run():
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=4096)
+    protocol = asyncio.StreamReaderProtocol(reader)
+    transport, _ = await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+    try:
+        await serve(reader)
+    finally:
+        transport.close()
+
+
+async def serve(reader):
+    first = await asyncio.wait_for(reader.readline(), 10)
+    uuid = json.loads(first)['service']
+    if not re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', uuid):
+        raise ValueError('Invalid service UUID')
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    gatt = advertising = None
+    registered = advertised = False
+    try:
+        introspection = await bus.introspect('org.bluez', '/')
+        manager = bus.get_proxy_object('org.bluez', '/', introspection).get_interface('org.freedesktop.DBus.ObjectManager')
+        objects = await manager.call_get_managed_objects()
+        adapter = next((path for path, interfaces in sorted(objects.items())
+                        if 'org.bluez.GattManager1' in interfaces and 'org.bluez.LEAdvertisingManager1' in interfaces
+                        and interfaces.get('org.bluez.Adapter1', {}).get('Powered', Variant('b', False)).value), None)
+        if adapter is None:
+            raise ValueError('No powered BLE advertising adapter')
+        introspection = await bus.introspect('org.bluez', adapter)
+        proxy = bus.get_proxy_object('org.bluez', adapter, introspection)
+        gatt = proxy.get_interface('org.bluez.GattManager1')
+        advertising = proxy.get_interface('org.bluez.LEAdvertisingManager1')
+        service = Service(uuid)
+        rx, tx = Characteristic(False), Characteristic(True)
+        # dbus-next exports ObjectManager and GetManagedObjects automatically.
+        bus.export(ROOT, ServiceInterface('com.vaultys.Omarchy.Bluetooth'))
+        bus.export(SERVICE, service)
+        bus.export(RX, rx)
+        bus.export(TX, tx)
+        bus.export(ADVERTISEMENT, Advertisement(uuid))
+        await gatt.call_register_application(ROOT, {})
+        registered = True
+        await advertising.call_register_advertisement(ADVERTISEMENT, {})
+        advertised = True
+        emit('ready')
+        while line := await reader.readline():
+            command = json.loads(line)
+            packet = base64.b64decode(command['packet'], validate=True)
+            if not 1 <= len(packet) <= 20 or type(command.get('id')) is not int:
+                raise ValueError('Invalid outgoing packet')
+            tx.send(packet)
+            # Pace notifications, keeping GATT updates ordered at the minimum MTU.
+            await asyncio.sleep(0.02)
+            emit('sent', id=command['id'])
+    finally:
+        if advertised:
+            try:
+                await advertising.call_unregister_advertisement(ADVERTISEMENT)
+            except Exception:
+                pass
+        if registered:
+            try:
+                await gatt.call_unregister_application(ROOT)
+            except Exception:
+                pass
+        bus.disconnect()
+
+
+if __name__ == '__main__':
+    async def main():
+        task = asyncio.create_task(run())
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, task.cancel)
+        try:
+            await asyncio.wait_for(task, 310)
+        except asyncio.CancelledError:
+            pass
+        except Exception as error:
+            code = error.type if isinstance(error, DBusError) else type(error).__name__
+            emit('error', code=code)
+            raise SystemExit(1)
+    asyncio.run(main())

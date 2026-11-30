@@ -483,3 +483,131 @@ test("native QR snapshots stay readable after newer animation frames and publish
   assert.equal(progress.frame, frames.at(-1));
   assert.equal(progress.framesRead, 12);
 });
+
+// A software GATT link exercises the same encrypted, 20-byte packet protocol as
+// WalletID. Hardware/BlueZ registration is tested separately by the Python suite.
+async function bleFixture() {
+  const { BleChannel } = await import('../ble-transport.mjs');
+  const phones = [];
+  class Radio extends EventEmitter {
+    async start() { this.emit('connected'); }
+    async send(packet) {
+      if (this.closed) throw new Error('Bluetooth disconnected');
+      this.other.emit('data', packet);
+    }
+    async close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.other.emit('failure', new Error('Bluetooth disconnected'));
+    }
+  }
+  const factory = options => {
+    const a = new Radio(), b = new Radio();
+    a.other = b; b.other = a;
+    const phone = new BleChannel({ key: options.key, cipher: CryptoChannel, driver: b });
+    phones.push(phone);
+    return new BleChannel({ ...options, cipher: CryptoChannel, driver: a });
+  };
+  return { factory, phones };
+}
+async function bleProof(api, phone, wallet) {
+  const proof = challenge(wallet);
+  await phone.send(proof.getCertificate());
+  await proof.update(await phone.receive());
+  await phone.send(proof.getCertificate());
+}
+async function bleStatus(api, id) {
+  for (let i = 0; i < 50; i++) {
+    const result = await api('/api/status', { id });
+    if (result.value.state !== 'waiting') return result;
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.fail('Bluetooth verification did not finish');
+}
+
+test('BLE verifies a real proof and issues a single-use login response', async t => {
+  const { factory, phones } = await bleFixture();
+  const { api, redeem } = await runBroker(t, 46751, walletId.did, undefined, { bleFactory: factory });
+  const attempt = (await api('/api/start', { mode: 'ble', purpose: 'login' })).value;
+  const invitation = new URL(attempt.invitation);
+  assert.equal(invitation.hostname, 'ble');
+  assert.equal(invitation.searchParams.get('key'), phones[0].key);
+  assert.equal(invitation.searchParams.get('id'), identity.id.toString('base64'));
+  assert.equal((await api('/api/finish', { id: attempt.id })).status, 409);
+  assert.equal((await api('/api/airgap', { id: attempt.id, frame: challenge().getCertificate().toString('base64') })).status, 409);
+  await bleProof(api, phones[0], walletId);
+  assert.equal((await bleStatus(api, attempt.id)).value.state, 'verified');
+  const result = (await api('/api/finish', { id: attempt.id })).value;
+  assert.equal(await redeem(result.code, 'omarchy-lock-password'), 'NO');
+  assert.equal(await redeem(result.code, 'sddm'), 'OK');
+  assert.equal(await redeem(result.code, 'sddm'), 'NO');
+});
+
+test('BLE refuses a wallet outside the allowlist', async t => {
+  const { factory, phones } = await bleFixture();
+  const { api } = await runBroker(t, 46752, walletId.did, undefined, { bleFactory: factory });
+  const attempt = (await api('/api/start', { mode: 'ble', purpose: 'unlock' })).value;
+  await phones[0].send(challenge(wrongId).getCertificate());
+  assert.equal((await bleStatus(api, attempt.id)).value.state, 'refused');
+  assert.equal((await api('/api/finish', { id: attempt.id })).status, 409);
+});
+
+test('BLE contributes distinct approvals to the native 2-of-2 policy', async t => {
+  const { factory, phones } = await bleFixture();
+  const { api, redeem } = await runBroker(t, 46753, null, nativeKeys, { ...policy, bleFactory: factory });
+  const poll = () => api('/native/screen', { purpose: 'unlock', mode: 'ble' }, { bearer: nativeKeys.unlock });
+  const entry = (await poll()).value;
+  for (const [index, wallet] of [walletId, walletId, wrongId].entries()) {
+    const attempt = (await api('/api/start', { mode: 'ble', purpose: 'unlock', screen: entry.id })).value;
+    await bleProof(api, phones[index], wallet);
+    assert.equal((await bleStatus(api, attempt.id)).value.state, 'verified');
+    const result = (await api('/api/finish', { id: attempt.id })).value;
+    if (index < 2) {
+      assert.equal(result.pending, true);
+      assert.equal(result.approvals, 1);
+      assert.equal(result.duplicate, index === 1);
+      assert.equal((await poll()).value.response, undefined);
+    }
+  }
+  const approved = (await poll()).value;
+  assert.equal(await redeem(approved.response, 'omarchy-lock-password'), 'OK');
+});
+
+test('cancelling BLE prevents an old signed reply approving a new attempt', async t => {
+  const { factory, phones } = await bleFixture();
+  const { api } = await runBroker(t, 46754, walletId.did, undefined, { bleFactory: factory });
+  const old = (await api('/api/start', { mode: 'ble', purpose: 'login' })).value;
+  const proof = challenge();
+  await phones[0].send(proof.getCertificate());
+  await proof.update(await phones[0].receive());
+  await api('/api/cancel', { id: old.id });
+  const fresh = (await api('/api/start', { mode: 'ble', purpose: 'login' })).value;
+  assert.notEqual(new URL(old.invitation).searchParams.get('key'), new URL(fresh.invitation).searchParams.get('key'));
+  await assert.rejects(phones[0].send(proof.getCertificate()), /disconnected/);
+  assert.equal((await api('/api/finish', { id: old.id })).status, 409);
+  assert.equal((await api('/api/finish', { id: fresh.id })).status, 409);
+  await api('/api/cancel', { id: fresh.id });
+});
+
+test('BLE enrollment adds only a cryptographically verified identity', async t => {
+  const { factory, phones } = await bleFixture();
+  const { api, enroll } = await runBroker(t, 46755, walletId.did, nativeKeys, { bleFactory: factory });
+  await enroll('begin-enrollment');
+  const poll = () => api('/native/screen', { purpose: 'enroll', mode: 'ble' }, { bearer: nativeKeys.enroll });
+  const entry = (await poll()).value;
+  const attempt = (await api('/api/start', { mode: 'ble', purpose: 'enroll', screen: entry.id })).value;
+  await bleProof(api, phones[0], wrongId);
+  await bleStatus(api, attempt.id);
+  await api('/api/finish', { id: attempt.id });
+  assert.equal((await poll()).value.did, wrongId.did);
+  await enroll('end-enrollment');
+});
+
+test('an unavailable BLE adapter fails without issuing an approval', async t => {
+  let closed = false;
+  const bleFactory = () => ({ start: async () => { throw new Error('No adapter'); }, close: async () => { closed = true; } });
+  const { api } = await runBroker(t, 46756, walletId.did, undefined, { bleFactory });
+  assert.equal((await api('/api/start', { mode: 'ble', purpose: 'login' })).status, 400);
+  assert.equal(closed, true);
+  assert.equal((await api('/api/finish', { id: 'fake' })).status, 409);
+});

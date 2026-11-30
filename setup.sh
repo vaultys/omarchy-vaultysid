@@ -34,6 +34,7 @@ printf '%s\n' "VaultysID setup for $username" \
     'Your password remains available. Use configuration to enroll IDs and enable screens.'
 read -r -p 'Continue? [y/N] ' answer
 [[ $answer == y || $answer == Y ]] || exit 0
-sudo pacman -S --needed --noconfirm nodejs chromium curl acl qrencode python
+sudo pacman -S --needed --noconfirm nodejs chromium curl acl qrencode python bluez bluez-utils python-dbus-next
+sudo systemctl enable --now bluetooth.service
 sudo ./install.sh prepare "$username"
 sudo /usr/local/bin/vaultys-omarchy configure
