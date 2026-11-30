@@ -12,8 +12,20 @@ BarWidget {
         id: button
         anchors.fill: parent
         bar: root.bar
-        text: "VaultysID"
-        tooltipText: "Set up VaultysID sign-in and unlocking"
+        text: ""
+        hasVisualContent: true
+        fixedWidth: root.vertical ? -1 : 40
+        fixedHeight: root.vertical ? 40 : -1
+        tooltipText: "Configure VaultysIDs and required approvals"
+        Accessible.name: "Configure VaultysID"
+        Image {
+            anchors.centerIn: parent
+            width: 24
+            height: 24
+            source: Qt.resolvedUrl("assets/vaultys.svg")
+            fillMode: Image.PreserveAspectFit
+            sourceSize: Qt.size(48, 48)
+        }
         onPressed: function(mouseButton) {
             if (mouseButton !== Qt.LeftButton) return
             const script = decodeURIComponent(String(Qt.resolvedUrl("setup.sh")).replace(/^file:\/\//, ""))

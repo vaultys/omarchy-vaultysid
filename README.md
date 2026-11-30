@@ -12,13 +12,13 @@ On Omarchy with shell plugin support, open **Setup > Plugins > Add** and paste:
 https://github.com/vaultys/omarchy-vaultysid
 ```
 
-Enable the plugin, then click **VaultysID** in the bar. Or install and enable it from a terminal:
+Enable the plugin, then click the **Vaultys logo** in the bar. Or install and enable it from a terminal:
 
 ```bash
 omarchy plugin add https://github.com/vaultys/omarchy-vaultysid --enable
 ```
 
-The button opens guided setup in a terminal. It asks for sudo to install dependencies and system services, enrolls your VaultysID by QR on first use, then enables login, unlocking, or both. Run it as the desktop user you want to enroll. Existing enrollment is preserved when you run setup again. The repository includes the built runtime, so no Node build tools or separate wallet-auth checkout are needed for installation.
+The logo opens setup and configuration in a terminal. On first use it asks for sudo to install dependencies and system services, then opens the management menu. Enroll one or more VaultysIDs, set your required approval count, and enable login, unlocking, or both from that menu. Run setup as the desktop user you want to enroll. Existing IDs and policy are preserved during updates. The repository includes the built runtime, so no Node build tools or separate wallet-auth checkout are needed for installation.
 
 Omarchy's plugin installer clones and validates plugins; it does not run installation hooks or request sudo. Adding or enabling this plugin only adds the setup button. Click it to install the authentication services. This requires Omarchy's Quickshell plugin system; the existing screen compatibility checks still apply and setup stops if the installed screen layout is unsupported.
 
@@ -49,6 +49,35 @@ Use `enable-native unlock` for the lock screen alone. Log out and back in to loa
 
 The regular password field is available for the tested rollout. The previous release’s VT8 kiosk is removed during setup. Enrollment information and the machine identity are reused.
 
+## Configure IDs and required approvals
+
+Click the Vaultys logo and choose configuration, or run:
+
+```bash
+sudo vaultys-omarchy configure
+```
+
+The menu lists all allowed IDs and their names, and supports QR enrollment, adding a known full DID or fingerprint, renaming, removal, the required approval count, screen activation, and disabling QR authentication. These IDs all authorize the single Linux account selected during setup.
+
+Use a **1-of-n** policy to let any allowed VaultysID connect. For **m-of-n**, enroll n distinct identities and set the required approval count to m. For example, enroll three IDs and set the count to 2 for **2-of-3** sign-in and unlocking. Each phone approves its own fresh challenge; the broker counts distinct verified IDs in the same authentication session and issues a single-use PAM response only when the threshold is met. Repeated approval by the same ID counts once. The screen shows progress and presents a new QR for the next signer.
+
+Approvals expire after five minutes and are scoped to login or unlocking. Returning to the password panel, changing the QR connection mode, or restarting the broker discards native partial approvals. Changing the ID list or threshold restarts the verifier and invalidates outstanding approvals and PAM codes. The threshold applies to VaultysID QR authentication; the existing Linux password and other stock authentication methods remain available.
+
+QR enrollment opens a temporary enrollment window through the root-only management socket. Scan the terminal QR and approve with the new VaultysID; its DID is added only after the proof is verified. QR login is paused while this window is open. Cancelling or timing out closes the window without adding an ID. A duplicate enrollment leaves the existing policy intact.
+
+The same operations are available individually:
+
+| Command (run with sudo) | Action |
+| --- | --- |
+| `vaultys-omarchy list-ids` | List allowed identities and m-of-n policy |
+| `vaultys-omarchy enroll "Work phone"` | Verify and add an identity by QR |
+| `vaultys-omarchy add-id FULL_DID "Backup"` | Add a known DID or complete fingerprint |
+| `vaultys-omarchy rename-id FULL_DID "New name"` | Rename an identity |
+| `vaultys-omarchy threshold 2` | Require two distinct approvals |
+| `vaultys-omarchy remove-id FULL_DID` | Remove an allowed identity |
+
+The threshold must be between 1 and n. Lower it before removing an ID if removal would make the policy impossible. Keep at least one allowed identity; use the disable option to turn off QR authentication. Older single-ID configurations migrate automatically to a 1-of-1 policy on installation/update.
+
 ## Use and recovery
 
 - **PeerJS** is the initial mode. Both devices need signaling and WebRTC connectivity. The default PeerServer is `0.peerjs.com`. Set `peerHost` in `/etc/vaultys-omarchy/account.json` to use a different secure PeerServer and restart the broker and runner.
@@ -57,9 +86,9 @@ The regular password field is available for the tested rollout. The previous rel
 - Logs are available with `sudo journalctl -b -u vaultys-omarchy.service -u vaultys-omarchy-runner.service -n 80 --no-pager`.
 - An Omarchy update can replace its theme or lock files. Run `enable-native` again if needed. A password remains usable while the package reloads.
 
-Update the plugin with `omarchy plugin update vaultys.vaultysid`, then click the bar button again to update the system files. Plugin updates alone do not modify the installed services. To remove the integration, run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
+Update the plugin with `omarchy plugin update vaultys.vaultysid`, then click the logo and choose **Install/update system files from this checkout** when offered. Plugin updates alone do not modify the installed services. After updating the QML adapters, use configuration to enable your screens again, then sign out and back in. To remove the integration, run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
 
-The broker holds the machine identity in its own service account. The headless browser handles QR framing, the camera, and WebRTC. It forwards the exchange to the verifier. The verifier issues a short-lived PAM response only to the requesting greeter or lock screen after checking the enrolled DID. The native screen hands that response directly to its existing authentication method. The systemd socket reserves the loopback endpoint across broker restarts.
+The broker holds the machine identity in its own service account. The headless browser handles QR framing, the camera, and WebRTC. It forwards the exchange to the verifier. The verifier issues a short-lived PAM response only to the requesting greeter or lock screen after checking the allowed DIDs and required approval count. The native screen hands that response directly to its existing authentication method. The systemd socket reserves the loopback endpoint across broker restarts.
 
 ## Build and verify
 
@@ -68,6 +97,8 @@ Requires Node.js 22.13 or newer and access to a compatible Vaultys `wallet-auth`
 ```bash
 ./build.sh /path/to/vaultys-wallet-auth
 WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth node --test test/broker.test.mjs
+python3 test/account-config.test.py
+python3 test/patch-screens.test.py
 ```
 
 `dist/` is tracked to make a repository URL install self-contained. After changing the broker, web client, or wallet-auth dependency, rebuild, run the tests, and include the updated bundle and `dist/WALLET-AUTH-REVISION` in the same commit. `build.sh` requires a developer checkout of wallet-auth; end users do not need access to it. Validate the shell plugin on Omarchy with `omarchy plugin validate .`. The plugin targets the interface documented in [Omarchy's shell plugin guide](https://github.com/omacom/omarchy/blob/quattro/manual/32-shell-plugins.md).

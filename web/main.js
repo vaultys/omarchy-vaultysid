@@ -18,6 +18,7 @@ let current;
 let expiry;
 let enrollmentPoll;
 let enrolled = false;
+let approvalSession;
 
 async function api(path, data = {}, signal) {
   const result = await fetch("/api/" + path, {
@@ -144,11 +145,20 @@ async function start(mode) {
   let timeout;
   let attempt;
   try {
-    attempt = await api("start", { mode, purpose }, signal);
+    attempt = await api("start", { mode, purpose, session: approvalSession }, signal);
     timeout = setTimeout(() => controller.abort(new Error("Approval expired. Start again.")), attempt.ttl);
     if (mode === "peerjs") await online(attempt, controller);
     else await offline(attempt, signal);
-    const { code, did, seconds } = await api("finish", { id: attempt.id }, signal);
+    const result = await api("finish", { id: attempt.id }, signal);
+    if (result.pending) {
+      approvalSession = result.session;
+      resetApproval(`${result.approvals} of ${result.required} approvals. ${result.duplicate ? "This VaultysID already approved." : "Approval recorded."} Connect another allowed VaultysID.`);
+      cancel.hidden = false;
+      cancel.textContent = "Clear approvals";
+      return;
+    }
+    approvalSession = undefined;
+    const { code, did, seconds } = result;
     $("approval-code").textContent = code;
     $("enroll-did").textContent = did || "";
     $("enroll-did").hidden = $("enroll-instructions").hidden = !did;
@@ -169,6 +179,7 @@ async function start(mode) {
     expiry = setTimeout(() => resetApproval("The code expired. Start again."), seconds * 1000);
   } catch (error) {
     if (attempt) await api("cancel", { id: attempt.id }).catch(() => {});
+    approvalSession = undefined;
     resetApproval(signal.aborted ? signal.reason.message : (error.message || "Approval failed."));
   } finally {
     clearTimeout(timeout);
@@ -186,6 +197,7 @@ cancel.onclick = async () => {
     cancel.disabled = true;
     try {
       await api("clear");
+      approvalSession = undefined;
       resetApproval("Approval cleared.");
     } catch {
       status.textContent = "Could not clear approval. The code will expire automatically.";

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "vaultys.vaultysid",
   "name": "VaultysID",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Vaultys",
-  "description": "Set up VaultysID QR sign-in and screen unlocking",
+  "description": "Manage VaultysIDs, enrollment, and m-of-n approval for QR sign-in and unlocking",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "Widget.qml" },
   "barWidget": {

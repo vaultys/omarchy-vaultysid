@@ -40752,13 +40752,17 @@ function send(response, status, value, type = "application/json") {
 const nonce = () => randomBytes(32).toString("hex");
 const makeCode = (prefix) => prefix + randomInt(1e8).toString().padStart(8, "0") + randomInt(1e8).toString().padStart(8, "0");
 const now = () => performance.now();
-function createBroker({ identity, username, expectedDid = null, key, webDir, peerHost, nativeKeys, origin = "http://localhost:46731", machineName = hostname().replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 24) }) {
+function createBroker({ identity, username, expectedDid = null, allowedIds, approvalThreshold = 1, key, webDir, peerHost, nativeKeys, origin = "http://localhost:46731", machineName = hostname().replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 24) }) {
 	if (!USER.test(username) || [
 		"root",
 		"vaultys-qr",
 		"vaultys-broker"
 	].includes(username)) throw new Error("Invalid local account");
 	if (expectedDid !== null && !DID.test(expectedDid) || !/^[0-9a-f]{64}$/.test(key)) throw new Error("Invalid enrollment or kiosk key");
+	const ids = allowedIds === void 0 ? expectedDid ? [expectedDid] : [] : Array.isArray(allowedIds) ? allowedIds.map((entry) => typeof entry === "string" ? entry : entry?.did) : null;
+	if (!ids || ids.some((did) => typeof did !== "string" || !DID.test(did)) || new Set(ids).size !== ids.length || !Number.isSafeInteger(approvalThreshold) || approvalThreshold < 1 || approvalThreshold > Math.max(1, ids.length)) throw new Error("Invalid allowed identities or approval threshold");
+	const allowed = new Set(ids);
+	const enrolled = allowed.size > 0;
 	const app = identity.toVersion(1);
 	const actions = {
 		login: "Sign in",
@@ -40780,6 +40784,18 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 	let grant;
 	let enrollment;
 	let screen;
+	let approvalSession;
+	let enrollmentUntil = 0;
+	const canEnroll = () => !enrolled || now() < enrollmentUntil;
+	const available = (purpose) => purpose === "enroll" ? canEnroll() : enrolled && now() >= enrollmentUntil;
+	const progress = (session) => ({
+		approvals: session.approvals.size,
+		required: approvalThreshold
+	});
+	function acceptWallet(current, wallet) {
+		if (current.purpose !== "enroll" && !allowed.has(wallet.did)) throw new Error("Wallet is not allowed");
+		current.wallet = wallet;
+	}
 	const modes = ["peerjs", "airgap"];
 	function clearAttempt() {
 		if (attempt?.peer) peers[attempt.purpose].cancel(attempt.peer.id, attempt.id);
@@ -40804,7 +40820,7 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 	async function pollScreen(request, response) {
 		const { purpose, mode } = JSON.parse(await body(request, 4096));
 		if (!nativeKeys || !Object.hasOwn(actions, purpose) || request.headers.authorization !== `Bearer ${nativeKeys[purpose]}`) return send(response, 403, { error: "Screen authorization required" });
-		if (purpose === "enroll" === Boolean(expectedDid)) return send(response, 200, { state: "unavailable" });
+		if (!available(purpose)) return send(response, 200, { state: "unavailable" });
 		if (mode && !modes.includes(mode)) return send(response, 400, { error: "Unknown approval mode" });
 		let entry = activeScreen();
 		if (entry?.state === "approved" && !entry.result) entry = void 0;
@@ -40814,7 +40830,8 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 			mode: mode || "peerjs",
 			state: "waiting",
 			deadline: now() + 3e5,
-			seen: now()
+			seen: now(),
+			approvals: /* @__PURE__ */ new Set()
 		};
 		entry.seen = now();
 		if (entry.result) {
@@ -40830,7 +40847,11 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 			id: entry.id,
 			mode: entry.mode,
 			frame: entry.frame ? `${origin}/native/frame/${entry.frame.id}` : "",
-			invitation: purpose === "enroll" ? entry.invitation : void 0
+			invitation: purpose === "enroll" ? entry.invitation : void 0,
+			...purpose !== "enroll" ? {
+				...progress(entry),
+				duplicate: Boolean(entry.duplicate)
+			} : {}
 		});
 	}
 	function redeem(request) {
@@ -40869,7 +40890,13 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 	}
 	const pam = lineServer((line) => redeem(JSON.parse(line)) ? "OK" : "NO");
 	const admin = lineServer((code) => {
-		if (expectedDid || !enrollment || now() >= enrollment.deadline || !ENROLLMENT_TOKEN.test(code) || !timingSafeEqual(Buffer.from(code), Buffer.from(enrollment.code))) return "NO";
+		if (code === "begin-enrollment" || code === "end-enrollment") {
+			enrollmentUntil = code === "begin-enrollment" ? now() + ENROLLMENT_LIFETIME_MS : 0;
+			clearAttempt();
+			screen = grant = enrollment = approvalSession = void 0;
+			return "OK";
+		}
+		if (!canEnroll() || !enrollment || now() >= enrollment.deadline || !ENROLLMENT_TOKEN.test(code) || !timingSafeEqual(Buffer.from(code), Buffer.from(enrollment.code))) return "NO";
 		const { did } = enrollment;
 		enrollment = void 0;
 		return did;
@@ -40901,6 +40928,16 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 				return send(response, 200, await readFile(join(webDir, asset)), type);
 			}
 			if (request.method === "POST" && path === "/native/screen") return await pollScreen(request, response);
+			if (request.method === "POST" && path === "/native/cancel") {
+				const { purpose, screen: id } = JSON.parse(await body(request, 4096));
+				if (!nativeKeys || !Object.hasOwn(actions, purpose) || request.headers.authorization !== `Bearer ${nativeKeys[purpose]}`) return send(response, 403, { error: "Screen authorization required" });
+				const entry = activeScreen();
+				if (entry?.id === id && entry.purpose === purpose) {
+					if (attempt?.screen === entry) clearAttempt();
+					screen = grant = void 0;
+				}
+				return send(response, 200, {});
+			}
 			if (request.method !== "POST" || request.headers.origin !== origin) return send(response, 403, { error: "Local browser required" });
 			const relay = /^\/api\/auth\/connect\/([a-f0-9]{64})$/.exec(path);
 			if (relay) {
@@ -40914,7 +40951,9 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 			if (path === "/api/info") return send(response, 200, {
 				username,
 				machineName,
-				enrolled: Boolean(expectedDid)
+				enrolled,
+				required: approvalThreshold,
+				allowedCount: allowed.size
 			});
 			if (path === "/api/native/work") {
 				const entry = activeScreen();
@@ -40947,28 +40986,43 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 			}
 			if (path === "/api/start") {
 				if (!modes.includes(data.mode) || !Object.hasOwn(actions, data.purpose)) throw new Error("Unknown approval mode");
-				if (data.purpose === "enroll" === Boolean(expectedDid)) return send(response, 409, { error: "This action is unavailable in the current enrollment state." });
+				if (!available(data.purpose)) return send(response, 409, { error: "This action is unavailable in the current enrollment state." });
 				const entry = activeScreen();
 				if (nativeKeys && (!entry || data.screen !== entry.id || data.purpose !== entry.purpose || data.mode !== entry.mode || !["waiting", "running"].includes(entry.state))) return send(response, 409, {});
 				clearAttempt();
 				grant = enrollment = void 0;
 				const { mode, purpose } = data;
 				const ttl = mode === "peerjs" ? 12e4 : 3e5;
+				let session;
+				if (purpose !== "enroll") {
+					if (nativeKeys) session = entry;
+					else if (data.session) {
+						if (!approvalSession || data.session !== approvalSession.id || approvalSession.purpose !== purpose || now() >= approvalSession.deadline) return send(response, 409, { error: "Approval session expired" });
+						session = approvalSession;
+					} else session = approvalSession = {
+						id: nonce(),
+						purpose,
+						approvals: /* @__PURE__ */ new Set(),
+						deadline: now() + 3e5
+					};
+				}
 				const current = {
 					id: nonce(),
 					purpose,
-					deadline: now() + ttl
+					deadline: Math.min(now() + ttl, session?.deadline ?? Infinity),
+					session
 				};
 				if (nativeKeys) {
 					current.screen = entry;
 					entry.state = "running";
 				}
 				attempt = current;
+				const expected = purpose !== "enroll" && allowed.size === 1 ? ids[0] : void 0;
 				if (mode === "peerjs") {
 					const peer = await peers[purpose].start({
 						mode,
 						browserSession: current.id,
-						expectedDid: expectedDid ?? void 0
+						expectedDid: expected
 					});
 					if (attempt !== current) {
 						peers[purpose].cancel(peer.id, current.id);
@@ -40982,7 +41036,7 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 						peer: peer.peer
 					});
 				}
-				current.exchange = new WalletExchange(app, ttl, expectedDid ?? void 0);
+				current.exchange = new WalletExchange(app, ttl, expected);
 				const invitation = addAppIdentity("vaultys://airgap", app, label(purpose));
 				return send(response, 200, {
 					id: current.id,
@@ -40992,7 +41046,15 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 			}
 			if (path === "/api/clear") {
 				clearAttempt();
-				grant = enrollment = void 0;
+				grant = enrollment = approvalSession = void 0;
+				screen = void 0;
+				return send(response, 200, {});
+			}
+			if (path === "/api/cancel") {
+				if (attempt?.id === data.id) {
+					if (attempt.session === approvalSession) approvalSession = void 0;
+					clearAttempt();
+				}
 				return send(response, 200, {});
 			}
 			const current = activeAttempt();
@@ -41001,8 +41063,9 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 				if (current.wallet) return send(response, 200, { state: "verified" });
 				const state = peers[current.purpose].status(current.peer.id, current.id);
 				if (state !== "verified") return send(response, 200, { state });
-				current.wallet = peers[current.purpose].consume(current.peer.id, current.id);
-				if (!current.wallet) throw new Error("Approval expired");
+				const wallet = peers[current.purpose].consume(current.peer.id, current.id);
+				if (!wallet) throw new Error("Approval expired");
+				acceptWallet(current, wallet);
 				return send(response, 200, { state });
 			}
 			if (path === "/api/airgap" && current.exchange && !current.busy && !current.wallet) {
@@ -41011,7 +41074,7 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 				try {
 					const result = await current.exchange.advance(Buffer.from(data.frame, "base64"));
 					if (activeAttempt() !== current) throw new Error("Approval expired");
-					if (result.wallet) current.wallet = result.wallet;
+					if (result.wallet) acceptWallet(current, result.wallet);
 					return send(response, 200, {
 						reply: result.reply && Buffer.from(result.reply).toString("base64"),
 						verified: Boolean(current.wallet)
@@ -41024,6 +41087,26 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 				}
 			}
 			if (path === "/api/finish" && current.wallet) {
+				if (current.purpose === "enroll" && !canEnroll()) throw new Error("Enrollment window expired");
+				if (current.session) {
+					const session = current.session;
+					const duplicate = session.approvals.has(current.wallet.did);
+					session.approvals.add(current.wallet.did);
+					if (session.approvals.size < approvalThreshold) {
+						if (current.screen) {
+							current.screen.state = "waiting";
+							current.screen.duplicate = duplicate;
+							current.screen.frame = current.screen.previousFrame = void 0;
+						}
+						clearAttempt();
+						return send(response, 200, {
+							pending: true,
+							session: session.id,
+							duplicate,
+							...progress(session)
+						});
+					}
+				}
 				if (current.screen) {
 					const entry = current.screen;
 					entry.result = current.purpose === "enroll" ? { did: current.wallet.did } : {
@@ -41051,15 +41134,12 @@ function createBroker({ identity, username, expectedDid = null, key, webDir, pee
 					});
 				}
 				const { code } = issueCode(current);
+				approvalSession = void 0;
 				clearAttempt();
 				return send(response, 200, {
 					code,
 					seconds: CODE_LIFETIME_MS / 1e3
 				});
-			}
-			if (path === "/api/cancel") {
-				clearAttempt();
-				return send(response, 200, {});
 			}
 			return send(response, 409, { error: "Approval is unavailable" });
 		} catch {
@@ -41079,6 +41159,16 @@ async function main() {
 	const [command, input] = process.argv.slice(2);
 	if (command === "did") {
 		console.log(canonicalDid(input ?? ""));
+		return;
+	}
+	if (["begin-enrollment", "end-enrollment"].includes(command)) {
+		if (process.getuid?.() !== 0) throw new Error("Run enrollment management as root");
+		const socket = connect(join(RUN_DIR, "enroll.sock"));
+		socket.setTimeout(2e3, () => socket.destroy(/* @__PURE__ */ new Error("Enrollment broker timed out")));
+		socket.end(command + "\n");
+		let result = "";
+		for await (const chunk of socket) result += chunk.toString("ascii");
+		if (result.trim() !== "OK") throw new Error("Enrollment management refused");
 		return;
 	}
 	if (command === "approve-enrollment") {
@@ -41102,7 +41192,7 @@ async function main() {
 	}
 	if (command !== "serve") throw new Error("Expected serve, did, or approve-enrollment");
 	const configDir = "/etc/vaultys-omarchy";
-	const { username, expectedDid, peerHost } = JSON.parse(await readFile(join(configDir, "account.json"), "utf8"));
+	const { username, expectedDid, allowedIds, approvalThreshold, peerHost } = JSON.parse(await readFile(join(configDir, "account.json"), "utf8"));
 	const key = (await readFile(join(configDir, "kiosk.key"), "utf8")).trim();
 	let nativeKeys;
 	try {
@@ -41131,6 +41221,8 @@ async function main() {
 		identity: import_node.VaultysId.fromSecret(secret, "base64"),
 		username,
 		expectedDid,
+		allowedIds,
+		approvalThreshold,
 		key,
 		peerHost,
 		nativeKeys,

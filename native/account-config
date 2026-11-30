@@ -1,0 +1,125 @@
+#!/usr/bin/python3 -I
+"""Root-owned account policy with atomic updates and legacy DID migration."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from tempfile import NamedTemporaryFile
+
+DID = re.compile(r"did:vaultys:[0-9a-f]{40}")
+
+
+def canonical(value):
+    value = value.strip().lower()
+    if not value.startswith("did:"):
+        value = "did:vaultys:" + re.sub(r"\s", "", value)
+    if not DID.fullmatch(value):
+        raise ValueError("Enter the full VaultysID DID or all 10 fingerprint groups.")
+    return value
+
+
+def label(value):
+    if len(value) > 64 or any(not c.isprintable() for c in value):
+        raise ValueError("Names must contain at most 64 printable characters.")
+    return value.strip()
+
+
+def normalize(data):
+    data = dict(data)
+    entries = data.get("allowedIds")
+    if entries is None:
+        entries = [{"did": data["expectedDid"], "label": "Original VaultysID"}] if data.get("expectedDid") else []
+    if not isinstance(entries, list):
+        raise ValueError("Invalid allowed VaultysIDs.")
+    entries = [{"did": canonical(e["did"]), "label": label(e.get("label", ""))} for e in entries]
+    if len({e["did"] for e in entries}) != len(entries):
+        raise ValueError("Duplicate VaultysID in account configuration.")
+    threshold = data.get("approvalThreshold", 1)
+    if type(threshold) is not int or not 1 <= threshold <= max(1, len(entries)):
+        raise ValueError("Approval threshold must be between 1 and the number of allowed IDs.")
+    data.pop("expectedDid", None)
+    data.update(allowedIds=entries, approvalThreshold=threshold)
+    return data
+
+
+def change(data, action, args):
+    data = normalize(data)
+    entries = data["allowedIds"]
+    if action == "prepare":
+        username, did = args
+        if data.get("username", username) != username:
+            if not did:
+                raise ValueError("Configured for another Linux account. Supply a DID to change the account.")
+            entries[:] = []
+            data["approvalThreshold"] = 1
+        data["username"] = username
+        if did and not any(e["did"] == canonical(did) for e in entries):
+            entries.append({"did": canonical(did), "label": "Prepared VaultysID"})
+    elif action == "add":
+        if not data.get("username"):
+            raise ValueError("Prepare a Linux account first.")
+        did, name = args
+        did = canonical(did)
+        if any(e["did"] == did for e in entries):
+            raise ValueError("This VaultysID is already allowed.")
+        entries.append({"did": did, "label": label(name)})
+    elif action in ("remove", "rename"):
+        did = canonical(args[0])
+        entry = next((e for e in entries if e["did"] == did), None)
+        if entry is None:
+            raise ValueError("VaultysID is not allowed.")
+        if action == "rename":
+            entry["label"] = label(args[1])
+        else:
+            if len(entries) <= data["approvalThreshold"]:
+                raise ValueError("Lower the threshold before removing this ID. Keep at least one allowed ID.")
+            entries.remove(entry)
+    elif action == "threshold":
+        data["approvalThreshold"] = int(args[0])
+    else:
+        raise ValueError("Unknown account action.")
+    return normalize(data)
+
+
+def save(path, data):
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            os.fchmod(file.fileno(), 0o644)
+            file.write(json.dumps(data, indent=2) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def main():
+    if os.geteuid() != 0:
+        raise ValueError("Manage account configuration as root.")
+    path = Path(sys.argv[1])
+    action, *args = sys.argv[2:]
+    data = normalize(json.loads(path.read_text()) if path.exists() else {})
+    if action == "require-did":
+        if not data["allowedIds"]:
+            raise ValueError("Enroll a VaultysID before enabling PAM.")
+    elif action == "require-prepared":
+        if not data.get("username"):
+            raise ValueError("Prepare a Linux account first.")
+    elif action == "list":
+        print(f"Linux account: {data.get('username', '(not prepared)')}")
+        print(f"Approval policy: {data['approvalThreshold']} of {len(data['allowedIds'])} distinct VaultysIDs")
+        for entry in data["allowedIds"]:
+            print(f"  {entry['did']}  {entry['label']}")
+    elif action == "count":
+        print(len(data["allowedIds"]))
+    else:
+        save(path, change(data, action, args))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit(str(error))

@@ -26,13 +26,13 @@ function challenge(wallet = walletId) {
   return protocol;
 }
 
-async function runBroker(t, port = 46732, expectedDid = walletId.did, nativeKeys) {
+async function runBroker(t, port = 46732, expectedDid = walletId.did, nativeKeys, policy = {}) {
   const temporary = await mkdtemp("/tmp/vaultys-auth-");
   const socketPath = join(temporary, "pam.sock");
   const adminPath = join(temporary, "enroll.sock");
   const inMemory = process.env.VAULTYS_TEST_IN_MEMORY === "1";
   const origin = `http://localhost:${port}`;
-  const server = createBroker({ identity, username: "tester", expectedDid, key, origin, nativeKeys,
+  const server = createBroker({ identity, username: "tester", expectedDid, key, origin, nativeKeys, ...policy,
     webDir: fileURLToPath(new URL("../dist/web", import.meta.url)) });
   t.after(async () => {
     if (!inMemory) await Promise.all(Object.values(server).map(value => new Promise(resolve => value.close(resolve))));
@@ -59,7 +59,7 @@ async function runBroker(t, port = 46732, expectedDid = walletId.did, nativeKeys
         server.http.emit("request", request, response);
       });
     }
-    const response = await fetch(`http://127.0.0.1:${port}` + path, { method: "POST", headers, body });
+    const response = await fetch(origin + path, { method: "POST", headers, body });
     return { status: response.status, value: raw ? await response.text() : await response.json() };
   };
   const line = async (requestText, endpoint, socketPath) => {
@@ -290,4 +290,175 @@ test("Omarchy's greetd PAM service accepts native sign-in once", async t => {
   assert.equal(await redeem(response, "omarchy-lock-password"), "NO");
   assert.equal(await redeem(response, "omarchy-login"), "OK");
   assert.equal(await redeem(response, "omarchy-login"), "NO");
+});
+
+// Each call performs a fresh cryptographic exchange, even when the same wallet scans twice.
+async function approve(api, wallet, { purpose = "login", mode = "airgap", screen, session } = {}) {
+  const attempt = (await api("/api/start", { mode, purpose, screen, session })).value;
+  assert.ok(attempt.id);
+  const proof = challenge(wallet);
+  if (mode === "airgap") {
+    const forward = () => api("/api/airgap", { id: attempt.id, frame: proof.getCertificate().toString("base64") });
+    const first = await forward();
+    assert.equal(first.status, 200);
+    await proof.update(crypto.Buffer.from(first.value.reply, "base64"));
+    const verified = await forward();
+    if (verified.status !== 200) return verified;
+    assert.equal(verified.value.verified, true);
+  } else {
+    const invitation = new URL(decodeURIComponent(new URL(attempt.url).hash.slice(1)));
+    const secret = crypto.Buffer.from(invitation.searchParams.get("key"), "hex");
+    const forward = () => api(attempt.peer.endpoint,
+      CryptoChannel.encrypt(proof.getCertificate(), secret).toString("base64"), { raw: true });
+    await proof.update(CryptoChannel.decrypt(crypto.Buffer.from((await forward()).value, "base64"), secret));
+    await forward();
+    const verified = await api("/api/status", { id: attempt.id });
+    if (verified.status !== 200) return verified;
+    assert.equal(verified.value.state, "verified");
+  }
+  return api("/api/finish", { id: attempt.id });
+}
+const allowedIds = [walletId, wrongId].map((wallet, i) => ({ did: wallet.did, label: "Wallet " + i }));
+const policy = { allowedIds, approvalThreshold: 2 };
+
+test("2-of-2 requires distinct allowed wallets and consumes the approval session", async t => {
+  const { api, redeem } = await runBroker(t, 46739, null, undefined, policy);
+  const first = (await approve(api, walletId)).value;
+  assert.equal(first.pending, true);
+  assert.equal(first.approvals, 1);
+  assert.equal(first.code, undefined);
+  const duplicate = (await approve(api, walletId, { session: first.session })).value;
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.approvals, 1);
+  assert.equal(duplicate.code, undefined);
+  const last = (await approve(api, wrongId, { mode: "peerjs", session: first.session })).value;
+  assert.match(last.code, /^V[0-9]{16}$/);
+  assert.equal(await redeem(last.code, "sddm"), "OK");
+  assert.equal(await redeem(last.code, "sddm"), "NO");
+  assert.equal((await api("/api/start", { mode: "airgap", purpose: "login", session: first.session })).status, 409);
+});
+
+test("unknown wallets cannot contribute through either transport", async t => {
+  const { api } = await runBroker(t, 46740, null, undefined, policy);
+  const unknown = (await VaultysId.generatePerson("ed25519")).toVersion(1);
+  for (const mode of ["airgap", "peerjs"]) {
+    const result = await approve(api, unknown, { mode });
+    assert.equal(result.status, 400);
+    assert.equal(result.value.code, undefined);
+  }
+});
+
+test("native 2-of-2 displays progress and issues a scoped response only at threshold", async t => {
+  const { api, redeem } = await runBroker(t, 46741, null, nativeKeys, policy);
+  const poll = purpose => api("/native/screen", { purpose, mode: "airgap" }, { bearer: nativeKeys[purpose], site: "null" });
+  const entry = (await poll("unlock")).value;
+  const first = await approve(api, walletId, { purpose: "unlock", screen: entry.id });
+  assert.equal(first.value.pending, true);
+  const waiting = (await poll("unlock")).value;
+  assert.equal(waiting.approvals, 1);
+  assert.equal(waiting.required, 2);
+  assert.equal(waiting.response, undefined);
+  await approve(api, wrongId, { purpose: "unlock", screen: entry.id });
+  const approved = (await poll("unlock")).value;
+  assert.match(approved.response, /^V[0-9]{16}$/);
+  assert.equal(await redeem(approved.response, "sddm"), "NO");
+  assert.equal(await redeem(approved.response, "omarchy-lock-password"), "OK");
+  assert.equal((await poll("unlock")).value.approvals, 0);
+});
+
+test("switching native purpose cannot reuse partial approvals", async t => {
+  const { api } = await runBroker(t, 46742, null, nativeKeys, policy);
+  const poll = purpose => api("/native/screen", { purpose, mode: "airgap" }, { bearer: nativeKeys[purpose], site: "null" });
+  const login = (await poll("login")).value;
+  await approve(api, walletId, { screen: login.id });
+  const unlock = (await poll("unlock")).value;
+  assert.equal(unlock.approvals, 0);
+  const result = (await approve(api, wrongId, { purpose: "unlock", screen: unlock.id })).value;
+  assert.equal(result.pending, true);
+  assert.equal(result.approvals, 1);
+});
+
+test("clearing a session discards partial approvals", async t => {
+  const { api } = await runBroker(t, 46743, null, undefined, policy);
+  const first = (await approve(api, walletId)).value;
+  await api("/api/clear", {});
+  assert.equal((await api("/api/start", { purpose: "login", mode: "airgap", session: first.session })).status, 409);
+  const fresh = (await approve(api, wrongId)).value;
+  assert.equal(fresh.pending, true);
+  assert.equal(fresh.approvals, 1);
+});
+
+test("partial approvals expire within five minutes", async t => {
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const { api } = await runBroker(t, 46744, null, undefined, policy);
+  const first = (await approve(api, walletId)).value;
+  time = 300_001;
+  assert.equal((await api("/api/start", { purpose: "login", mode: "airgap", session: first.session })).status, 409);
+});
+
+test("adding another wallet requires a root-only enrollment window", async t => {
+  const { api, enroll } = await runBroker(t, 46745, walletId.did, nativeKeys);
+  const poll = purpose => api("/native/screen", { purpose, mode: "airgap" }, { bearer: nativeKeys[purpose], site: "null" });
+  assert.equal((await poll("enroll")).value.state, "unavailable");
+  assert.equal(await enroll("begin-enrollment"), "OK");
+  assert.equal((await poll("login")).value.state, "unavailable");
+  const entry = (await poll("enroll")).value;
+  assert.equal((await approve(api, wrongId, { purpose: "enroll", screen: entry.id })).status, 200);
+  assert.equal((await poll("enroll")).value.did, wrongId.did);
+  assert.equal(await enroll("end-enrollment"), "OK");
+  assert.equal((await poll("enroll")).value.state, "unavailable");
+});
+
+test("invalid thresholds and duplicate IDs are rejected at startup", () => {
+  const base = { identity, username: "tester", key };
+  for (const approvalThreshold of [0, -1, 3, 1.5, "2"]) {
+    assert.throws(() => createBroker({ ...base, allowedIds, approvalThreshold }));
+  }
+  assert.throws(() => createBroker({ ...base, allowedIds: [walletId.did, walletId.did] }));
+  assert.throws(() => createBroker({ ...base, allowedIds: null }));
+});
+
+test("returning to password cancels partial approvals without affecting another screen", async t => {
+  const { api } = await runBroker(t, 46746, null, nativeKeys, policy);
+  const poll = purpose => api("/native/screen", { purpose, mode: "airgap" }, { bearer: nativeKeys[purpose], site: "null" });
+  const entry = (await poll("unlock")).value;
+  await approve(api, walletId, { purpose: "unlock", screen: entry.id });
+  assert.equal((await api("/native/cancel", { purpose: "unlock", screen: entry.id }, { bearer: nativeKeys.login })).status, 403);
+  assert.equal((await poll("unlock")).value.approvals, 1);
+  await api("/native/cancel", { purpose: "unlock", screen: entry.id }, { bearer: nativeKeys.unlock });
+  const fresh = (await poll("unlock")).value;
+  assert.equal(fresh.approvals, 0);
+  assert.notEqual(fresh.id, entry.id);
+  await approve(api, wrongId, { purpose: "unlock", screen: fresh.id });
+  await api("/native/cancel", { purpose: "unlock", screen: entry.id }, { bearer: nativeKeys.unlock });
+  assert.equal((await poll("unlock")).value.approvals, 1);
+});
+
+test("1-of-n permits either enrolled wallet", async t => {
+  const { api, redeem } = await runBroker(t, 46747, null, undefined, { allowedIds, approvalThreshold: 1 });
+  for (const wallet of [walletId, wrongId]) {
+    const result = await approve(api, wallet);
+    assert.match(result.value.code, /^V[0-9]{16}$/);
+    assert.equal(await redeem(result.value.code, "sddm"), "OK");
+  }
+});
+
+test("2-of-3 accepts a valid subset rather than requiring every allowed wallet", async t => {
+  const third = (await VaultysId.generatePerson("ed25519")).toVersion(1);
+  const { api, redeem } = await runBroker(t, 46748, null, undefined,
+    { allowedIds: [...allowedIds, { did: third.did, label: "Third" }], approvalThreshold: 2 });
+  const first = (await approve(api, wrongId)).value;
+  const last = (await approve(api, third, { session: first.session })).value;
+  assert.equal(await redeem(last.code, "sddm"), "OK");
+});
+
+test("enrollment windows expire and do not accept public kiosk authorization", async t => {
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const { api, enroll } = await runBroker(t, 46749, walletId.did, nativeKeys);
+  assert.equal((await api("/native/screen", { purpose: "enroll" }, { bearer: key })).status, 403);
+  await enroll("begin-enrollment");
+  time = 300_001;
+  assert.equal((await api("/native/screen", { purpose: "enroll" }, { bearer: nativeKeys.enroll })).value.state, "unavailable");
 });

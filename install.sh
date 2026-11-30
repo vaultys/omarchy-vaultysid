@@ -7,7 +7,7 @@ if [[ $# == 0 ]]; then
     set -- --help
 fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    printf '%s\n' 'Usage: vaultys-omarchy {enroll|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
+    printf '%s\n' 'Usage: vaultys-omarchy {configure|list-ids|enroll [NAME]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
         'From a source checkout, run ./setup.sh for guided installation.'
     exit 0
 fi
@@ -24,39 +24,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 umask 022
 
 account_config() {
-    /usr/bin/python3 -I - "$config/account.json" "$@" <<'PYTHON'
-import json
-import os
-from pathlib import Path
-import re
-import sys
-
-path = Path(sys.argv[1])
-action, *arguments = sys.argv[2:]
-data = json.loads(path.read_text()) if path.exists() else {}
-enrolled = data.get("expectedDid")
-if action == "require-did":
-    if not re.fullmatch(r"did:vaultys:[0-9a-f]{40}", enrolled or ""):
-        sys.exit("Enroll your VaultysID before enabling PAM.")
-    sys.exit(0)
-if action == "require-pending":
-    if not data.get("username") or enrolled:
-        sys.exit("Prepare an unenrolled account before confirming enrollment.")
-    sys.exit(0)
-if action == "prepare":
-    username, did = arguments
-    if data.get("username", username) != username and not did:
-        sys.exit("This console is configured for another account. Supply the full DID to change the account.")
-    data.update(username=username, expectedDid=did or enrolled or None)
-else:
-    did, = arguments
-    if enrolled or not data.get("username") or not re.fullmatch(r"did:vaultys:[0-9a-f]{40}", did):
-        sys.exit("Enrollment unavailable.")
-    data["expectedDid"] = did
-temporary = path.with_suffix(".json.new")
-temporary.write_text(json.dumps(data) + "\n")
-os.replace(temporary, path)
-PYTHON
+    "$lib/account-config" "$config/account.json" "$@"
 }
 
 wait_for_broker() {
@@ -71,6 +39,17 @@ wait_for_broker() {
     journalctl -b -u vaultys-omarchy.socket -u vaultys-omarchy.service -n 25 --no-pager >&2 || true
     die "The VaultysID broker did not become ready. See the startup log above."
 }
+
+start_services() {
+    systemctl start vaultys-omarchy.socket
+    systemctl start vaultys-omarchy.service vaultys-omarchy-runner.service
+    wait_for_broker
+}
+
+if [[ ${1:-} == configure ]]; then
+    [[ $# == 1 ]] || die "Usage: vaultys-omarchy configure"
+    exec "$lib/manage"
+fi
 
 install -d -m 0755 "$config"
 exec 9>"$config/install.lock"
@@ -99,7 +78,7 @@ case ${1:-} in
         touch "$config/installed-accounts"
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
-        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal} "$lib/"
+        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage} "$lib/"
         install -m 0755 install.sh "$lib/install.sh"
         install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
         install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"
@@ -136,17 +115,44 @@ case ${1:-} in
         systemctl start vaultys-omarchy.socket
         systemctl restart vaultys-omarchy.service vaultys-omarchy-runner.service
         wait_for_broker
-        printf '%s\n' 'VaultysID services are ready. For first-time setup, run sudo ./install.sh enroll.'
+        printf '%s\n' 'VaultysID services are ready. Run sudo vaultys-omarchy configure to manage IDs, approval policy, and screens.'
         ;;
     enroll)
-        [[ $# == 1 ]] || die "Usage: sudo ./install.sh enroll"
-        account_config require-pending
-        wait_for_broker
+        [[ $# == 1 || $# == 2 ]] || die "Usage: vaultys-omarchy enroll [NAME]"
+        account_config require-prepared
+        start_services
+        /usr/bin/node "$lib/broker.mjs" begin-enrollment
+        # Closing the root-only enrollment window also clears any unfinished proof.
+        trap '/usr/bin/node "$lib/broker.mjs" end-enrollment || true' EXIT
         did=$("$lib/enroll-terminal")
-        account_config enroll "$did"
+        account_config add "$did" "${2:-}"
+        /usr/bin/node "$lib/broker.mjs" end-enrollment
+        trap - EXIT
         systemctl restart vaultys-omarchy.service vaultys-omarchy-runner.service
         wait_for_broker
         printf 'Enrolled %s\n' "$did"
+        ;;
+    list-ids)
+        [[ $# == 1 ]] || die "Usage: vaultys-omarchy list-ids"
+        account_config list
+        ;;
+    add-id|remove-id|rename-id|threshold)
+        action=$1
+        case $action in
+            add-id|rename-id) [[ $# == 3 ]] || die "Usage: vaultys-omarchy $action DID NAME" ;;
+            remove-id|threshold) [[ $# == 2 ]] || die "Usage: vaultys-omarchy $action VALUE" ;;
+        esac
+        shift
+        case $action in
+            add-id) account_config add "$@" ;;
+            remove-id) account_config remove "$@" ;;
+            rename-id) account_config rename "$@" ;;
+            threshold) account_config threshold "$@" ;;
+        esac
+        # Discard partial approvals and already-issued PAM codes on every policy change.
+        systemctl restart vaultys-omarchy.service vaultys-omarchy-runner.service
+        wait_for_broker
+        account_config list
         ;;
     enable-native)
         [[ $# == 2 ]] || die "Usage: sudo ./install.sh enable-native unlock|login|both"
@@ -156,8 +162,9 @@ case ${1:-} in
             both) screens=(unlock login); stacks=(omarchy-lock-password sddm) ;;
             *) die "Use unlock, login, or both." ;;
         esac
-        wait_for_broker
         account_config require-did
+        systemctl enable vaultys-omarchy.socket vaultys-omarchy.service vaultys-omarchy-runner.service
+        start_services
         if [[ " ${screens[*]} " == *" login "* ]]; then
             if systemctl is-active --quiet greetd.service; then
                 backend=greetd
@@ -219,6 +226,6 @@ case ${1:-} in
         systemctl daemon-reload
         ;;
     *)
-        die "Usage: sudo ./install.sh {prepare USER [DID]|enroll|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}"
+        die "Usage: sudo ./install.sh {prepare USER [DID]|configure|list-ids|enroll [NAME]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}"
         ;;
 esac

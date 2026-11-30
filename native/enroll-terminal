@@ -40,7 +40,7 @@ while time.monotonic() < end:
         print(result["did"])
         break
     if state == "unavailable":
-        sys.exit("This account is already enrolled.")
+        sys.exit("Enrollment is not open. Start enrollment from VaultysID configuration.")
     if state == "failed":
         if last_retry:
             sys.exit("PeerJS connection failed. Check the network and try enrollment again.")

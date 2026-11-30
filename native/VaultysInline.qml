@@ -13,6 +13,9 @@ Item {
     property bool handedOff: false
     property bool available: true
     property int generation: 0
+    property int approvals: 0
+    property int requiredApprovals: 1
+    property string screenId: ""
     signal approved(string username, string response)
 
     implicitWidth: Math.max(200, qrSize)
@@ -40,6 +43,7 @@ Item {
             }
             try {
                 let data = JSON.parse(request.responseText)
+                if (data.id) screenId = data.id
                 available = data.state !== "unavailable"
                 if (data.state === "approved" && /^V[0-9]{16}$/.test(data.response) &&
                         data.username === settings.username) {
@@ -52,8 +56,11 @@ Item {
                     return
                 }
                 selectedMode = data.mode || ""
+                approvals = data.approvals || 0
+                requiredApprovals = data.required || 1
                 if (frame !== (data.frame || "")) frame = data.frame || ""
                 message = data.state === "failed" ? "QR connection unavailable"
+                    : data.duplicate ? "Already approved — use a different VaultysID"
                     : frame ? "Scan with VaultysID" : "Starting VaultysID…"
             } catch (error) {
                 frame = ""
@@ -65,10 +72,19 @@ Item {
     }
 
     onListeningChanged: {
+        if (!listening && !handedOff && screenId.length > 0) {
+            let request = new XMLHttpRequest()
+            request.open("POST", "http://localhost:46731/native/cancel")
+            request.setRequestHeader("Authorization", "Bearer " + settings.key)
+            request.setRequestHeader("Content-Type", "application/json")
+            request.send(JSON.stringify({purpose: settings.purpose, screen: screenId}))
+        }
         generation++
         handedOff = false
         handoffTimer.stop()
         frame = ""
+        approvals = 0
+        screenId = ""
         if (listening) poll()
     }
     Timer { interval: 230; repeat: true; running: root.listening; onTriggered: root.poll() }
@@ -92,6 +108,13 @@ Item {
             style: Text.Outline
             styleColor: "#101014"
             font.pixelSize: root.largeControls ? 19 : 14
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: root.requiredApprovals > 1
+            text: root.approvals + " of " + root.requiredApprovals + " approvals · each VaultysID counts once"
+            color: "white"
+            font.pixelSize: root.largeControls ? 15 : 12
         }
         Image {
             anchors.horizontalCenter: parent.horizontalCenter

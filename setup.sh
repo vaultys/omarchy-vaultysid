@@ -19,28 +19,21 @@ username=${SUDO_USER:-$(id -un)}
 [[ $username != root && $(id -u "$username") -ge 1000 ]] || die "Run setup as the desktop user you want to enroll."
 [[ -f dist/broker.mjs && -f dist/web/index.html ]] || die "The runtime bundle is missing. Build it with ./build.sh first."
 
+if [[ -x /usr/local/lib/vaultys-omarchy/manage ]]; then
+    printf '%s\n' '1) Configure VaultysIDs, enrollment, and approval policy' '2) Install/update system files from this checkout'
+    read -r -p 'Choose [1]: ' answer
+    case ${answer:-1} in
+        1) sudo /usr/local/bin/vaultys-omarchy configure; exit 0 ;;
+        2) ;;
+        *) die "Choose 1 or 2." ;;
+    esac
+fi
+
 printf '%s\n' "VaultysID setup for $username" \
-    'This installs system services and adds QR authentication to your selected screens.' \
-    'Your password remains available. First-time setup requires scanning a QR with VaultysID.'
+    'This installs system services for QR authentication.' \
+    'Your password remains available. Use configuration to enroll IDs and enable screens.'
 read -r -p 'Continue? [y/N] ' answer
 [[ $answer == y || $answer == Y ]] || exit 0
-printf '%s\n' 'Choose screens: 1) Login and unlock  2) Unlock only  3) Login only'
-read -r -p 'Screens [1]: ' answer
-case ${answer:-1} in
-    1) screens=both ;;
-    2) screens=unlock ;;
-    3) screens=login ;;
-    *) die "Choose 1, 2, or 3." ;;
-esac
-
-# Build tooling is unnecessary: the git repository includes the runtime bundle.
 sudo pacman -S --needed --noconfirm nodejs chromium curl acl qrencode python
 sudo ./install.sh prepare "$username"
-enrolled=$(sudo /usr/bin/python3 -I -c 'import json; print(bool(json.load(open("/etc/vaultys-omarchy/account.json")).get("expectedDid")))')
-if [[ $enrolled != True ]]; then
-    sudo ./install.sh enroll
-fi
-sudo ./install.sh enable-native "$screens"
-printf '%s\n' 'Setup complete. Sign out and back in to load the screens.' \
-    'Recovery: sudo /usr/local/bin/vaultys-omarchy stop' \
-    'Removing the shell plugin only removes its setup button; run the recovery command first to disable authentication.'
+sudo /usr/local/bin/vaultys-omarchy configure
