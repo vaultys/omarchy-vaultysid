@@ -61,12 +61,14 @@ LOCK_LOADER = '''    // VAULTYSID BEGIN
 LOGIN_LOADER = '''        // VAULTYSID BEGIN
         Loader {
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 245
+            width: item ? Math.max(245, item.implicitWidth + 15) : 245
             height: item ? item.implicitHeight : 0
             active: password.text.length === 0
             source: "file:///usr/local/lib/vaultys-omarchy/login/VaultysInline.qml"
             onLoaded: {
-                item.qrSize = Math.min(230, Math.floor(root.height * 0.31))
+                // Leave room for the logo, password entry, status text and mode buttons.
+                item.qrSize = Qt.binding(function() { return Math.floor(Math.max(190, Math.min(560,
+                    root.width - 40, root.height * 0.5, root.height - logo.height - 330))) })
                 item.listening = true
                 item.approved.connect(function(username, response) {
                     if (password.text.length === 0) sddm.login(username, response, root.sessionIndex)
