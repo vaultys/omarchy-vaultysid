@@ -113,8 +113,11 @@ The broker holds the machine identity in its own service account. The headless b
 
 Requires Node.js 22.13 or newer and access to a compatible Vaultys `wallet-auth` checkout. In that checkout, install locked dependencies with `pnpm install --frozen-lockfile` and build `@vaultys/wallet-auth` with `pnpm --filter @vaultys/wallet-auth build`. The build records the dependency revision in `dist/WALLET-AUTH-REVISION`.
 
+Generated broker dependencies live in `dist/chunks/`; installation copies them alongside the broker. The browser uses the published SDK's modular encryption and QR components instead of its full prebuilt browser bundle; identity verification remains in the broker. Build output is staged and checked before replacing `dist`. `scripts/check-runtime-size.mjs` enforces the marketplace's 512 KiB per-file, 8 MiB total, and 1,000-file limits for the generated runtime. Files remain ordinary, inspectable JavaScript. This size check does not replace the marketplace's complete security baseline or its manual review.
+
 ```bash
 ./build.sh /path/to/vaultys-wallet-auth
+node --test test/runtime-package.test.mjs
 WALLET_AUTH_CHECKOUT=/path/to/vaultys-wallet-auth node --test test/broker.test.mjs test/ble-transport.test.mjs
 node --test test/airgap-exchange.test.mjs
 python3 test/account-config.test.py

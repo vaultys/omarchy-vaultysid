@@ -82,6 +82,10 @@ case ${1:-} in
 
         install -d -m 0755 "$lib" "$config"
         touch "$config/installed-accounts"
+        # Install content-addressed dependencies before switching the entry point.
+        # Keep older chunks so the running broker can finish using its graph.
+        install -d -m 0755 "$lib/chunks"
+        for chunk in dist/chunks/*.mjs; do install -m 0644 "$chunk" "$lib/chunks/${chunk##*/}"; done
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
         install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,gui,ble-peripheral} "$lib/"

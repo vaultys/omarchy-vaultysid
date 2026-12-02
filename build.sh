@@ -13,6 +13,8 @@ ln -s "$checkout/examples/direct/node_modules" "$temp/node_modules"
 cp -R web "$temp/web"
 cp broker.mjs ble-transport.mjs "$temp"
 cat > "$temp/build.mjs" <<'BUILD'
+import { writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { build } from "vite";
@@ -20,22 +22,46 @@ import { build } from "vite";
 const output = resolve(process.argv[2]);
 const viteRequire = createRequire(import.meta.resolve("vite"));
 const { rolldown } = viteRequire("rolldown");
+const require = createRequire(import.meta.url);
+const vaultysEntry = require.resolve("@vaultys/id");
+const walletEntry = require.resolve("@vaultys/wallet-auth");
+// The browser relays proofs to the local verifier. Reuse the published modular
+// encryption/QR implementations rather than the indivisible full UMD SDK.
+const moduleUrl = (entry, path) => JSON.stringify(new URL(path, pathToFileURL(entry)).href);
+await writeFile("browser-crypto.mjs", `export * as crypto from ${moduleUrl(vaultysEntry, "./src/crypto.js")};
+export * as CryptoChannel from ${moduleUrl(vaultysEntry, "./src/cryptoChannel.js")};
+`);
+await writeFile("browser-airgap.mjs", `export { AirgapChannel } from ${moduleUrl(walletEntry, "./airgap/airgapChannel.js")};
+export { QrCodeDisplay, QrScannerCamera } from ${moduleUrl(walletEntry, "./airgap/browser.js")};
+`);
+const codeSplitting = { groups: [{ name: "vendor", test: /node_modules/, maxSize: 160 * 1024 }] };
 await build({
   root: resolve("web"), configFile: false,
+  resolve: { alias: [
+    { find: /^@vaultys\/id$/, replacement: resolve("browser-crypto.mjs") },
+    { find: /^@vaultys\/wallet-auth\/airgap$/, replacement: resolve("browser-airgap.mjs") },
+  ] },
   build: {
     outDir: resolve(output, "web"), emptyOutDir: true, license: true,
-    chunkSizeWarningLimit: 1200,
-    rolldownOptions: { output: { codeSplitting: false } },
+    chunkSizeWarningLimit: 512,
+    rolldownOptions: { output: { codeSplitting } },
   },
 });
 const server = await rolldown({
   input: "./broker.mjs", platform: "node",
-  output: { format: "esm", codeSplitting: false, comments: "legal" },
+  experimental: { attachDebugInfo: "none" },
 });
-await server.write({ file: resolve(output, "broker.mjs") });
+await server.write({ dir: output, entryFileNames: "broker.mjs", chunkFileNames: "chunks/[name]-[hash].mjs", format: "esm", codeSplitting, comments: { legal: true } });
 await server.close();
 BUILD
-output=$PWD/dist
+output=$temp/dist
 (cd -- "$temp" && node build.mjs "$output")
 cp "$checkout/packages/wallet-auth/src/airgap/LICENSE" "$output/AIRGAP-LICENSE"
 git -C "$checkout" rev-parse HEAD > "$output/WALLET-AUTH-REVISION"
+node scripts/check-runtime-size.mjs "$output"
+# Only replace the generated runtime once both builds and size checks succeed.
+node --input-type=module - "$output" "$PWD/dist" <<'COPY'
+import { cp, rm } from "node:fs/promises";
+await rm(process.argv[3], { recursive: true, force: true });
+await cp(process.argv[2], process.argv[3], { recursive: true });
+COPY
