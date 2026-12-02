@@ -1,8 +1,14 @@
 # VaultysID for Omarchy
 
+VaultysID is available under the [MIT license](LICENSE). Bundled dependencies retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+
 Scan the QR shown on Omarchy’s sign-in or lock screen and approve in the VaultysID app. Omarchy opens the Linux session or unlocks the desktop automatically. On greetd and the lock screen, a large centered QR panel opens first. Use **Use password** (or Escape) to return to the password panel and **Use VaultysID** (or Alt+V) to switch back. For disconnected use, choose **Use offline QR** on either screen. Both devices need a camera and must be able to see one another’s display in that mode.
 
 This integration supports Omarchy’s stock **SDDM** theme and the **greetd** greeter used on the 4.6 development channel, along with the **Quickshell** lock screen. The installer detects the login manager and checks the active configuration before editing the screens.
+
+![PAM QR login screen with the VaultysID approval app overlaid](preview.png)
+
+Illustrative preview with a demo QR and the app's Playground approval example. See [preview sources](assets/preview.md).
 
 ## Install
 
