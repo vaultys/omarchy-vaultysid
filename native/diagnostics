@@ -1,0 +1,197 @@
+#!/usr/bin/python3 -I
+"""Read-only, bounded diagnostics; never read native keys or machine identities."""
+import datetime
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+UNITS = (
+    "vaultys-omarchy.socket", "vaultys-omarchy.service",
+    "vaultys-omarchy-runner.service", "greetd.service", "sddm.service",
+    "bluetooth.service",
+)
+ACCOUNT = Path("/etc/vaultys-omarchy/account.json")
+
+
+def account_summary(path=ACCOUNT):
+    try:
+        account = json.loads(path.read_text())
+        if not isinstance(account, dict):
+            raise ValueError("Invalid policy")
+        entries = account.get("allowedIds")
+        count = len(entries) if isinstance(entries, list) else int(bool(account.get("expectedDid")))
+        threshold = account.get("approvalThreshold", 1)
+        username = account.get("username", "")
+        if not isinstance(username, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", username):
+            username = ""
+        return (f"Allowed identities: {count}\nRequired approvals: {threshold if type(threshold) is int else 'invalid'}\n",
+                username)
+    except (OSError, ValueError, TypeError):
+        return "Account policy unavailable (not installed or unreadable).\n", ""
+
+
+def redact(text, names=()):
+    # Strip terminal escapes before allowing output into a pager or report.
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+    text = "".join(c for c in text if c in "\n\t" or c.isprintable())
+    text = re.sub(r"-----BEGIN [^-]+-----.*?-----END [^-]+-----", "[redacted key]", text, flags=re.S)
+    text = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [redacted]", text)
+    text = re.sub(r'''(?i)((?<![\w-])["']?(?:password|secret|token|key|response|authorization|cookie)["']?[ \t]*[:=](?!=)[ \t]*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)''', r"\1[redacted]", text)
+    text = re.sub(r"(?i)did:vaultys:[0-9a-f]+|\bV[0-9]{16}\b", "[redacted identity/code]", text)
+    text = re.sub(r"(?i)(?:vaultys://|data:image/)[^\s\"']+", "[redacted QR payload]", text)
+    text = re.sub(r"(https?://[^\s?\"']+)\?[^\s\"']+", r"\1?[redacted]", text)
+    text = re.sub(r"(https?://)[^/\s@]+@", r"\1[redacted]@", text)
+    text = re.sub(r"\b[0-9a-fA-F]{32,}\b|\b[A-Za-z0-9+/=_-]{64,}\b", "[redacted identifier]", text)
+    text = re.sub(r"\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b", "[redacted MAC]", text)
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[redacted IP]", text)
+    text = re.sub(r"/home/[^/\s]+", "/home/[user]", text)
+    for name in sorted(set(filter(None, names)), key=len, reverse=True):
+        text = re.sub(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", "[local user/host]", text)
+    return text
+
+
+def run(command):
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace", timeout=20,
+                                env={**os.environ, "LC_ALL": "C", "SYSTEMD_COLORS": "0"})
+        suffix = f"\n[command exited {result.returncode}]\n" if result.returncode else ""
+        return result.stdout + suffix
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"Unavailable: {command[0]} ({type(error).__name__})\n"
+
+
+def journal(boot="0", follow=False):
+    command = ["journalctl", "--boot", boot, "--no-pager", "--output", "short-iso", "-n", "500"]
+    for unit in UNITS:
+        command.extend(["-u", unit])
+    if follow:
+        command.append("--follow")
+    return command
+
+
+def desktop_journal(username, boot="0"):
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return "Desktop user unavailable.\n"
+    return run(["journalctl", "--boot", boot, "--no-pager", "--output", "short-iso", "-n", "300",
+                f"_UID={uid}", "--grep", "(?i)vaultys|quickshell|hyprland|qml|egl|mesa|drm|camera|video"])
+
+
+def status():
+    summary, _ = account_summary()
+    sections = [("Account policy (identities omitted)", summary),
+                ("Kernel", run(["uname", "-srmo"])),
+                ("OS", run(["cat", "/etc/os-release"])),
+                ("Package versions", run(["pacman", "-Q", "omarchy", "hyprland", "quickshell", "qt6-base",
+                                         "qt6-declarative", "mesa", "lib32-mesa", "bluez", "nodejs", "chromium"])),
+                ("Services", run(["systemctl", "show", "--no-pager",
+                                  "--property=Id,LoadState,ActiveState,SubState,Result,ExecMainStatus,ConditionResult",
+                                  *UNITS])),
+                ("Graphics hardware and drivers", run(["lspci", "-nnk"])),
+                ("Radio blocks", run(["rfkill", "list"]))]
+    bluetooth = Path("/sys/class/bluetooth")
+    adapters = sorted(p.name for p in bluetooth.glob("hci*")) if bluetooth.exists() else []
+    sections.append(("Bluetooth adapters", ", ".join(adapters) or "No adapters visible in /sys/class/bluetooth"))
+    # Report only patch presence; QML configuration files contain authentication keys.
+    for path in (Path("/usr/share/omarchy/shell/plugins/lock/LockView.qml"),
+                 Path("/usr/share/omarchy/default/splash/ui/greeter.qml"),
+                 Path("/usr/share/sddm/themes/omarchy/Main.qml")):
+        if path.is_file():
+            try:
+                patched = "// VAULTYSID BEGIN" in path.read_text()
+                sections.append((str(path), "Vaultys adapter marker present" if patched else "No Vaultys adapter marker"))
+            except OSError:
+                sections.append((str(path), "Unreadable"))
+        else:
+            sections.append((str(path), "Not present"))
+    for service in ("sddm", "omarchy-login", "omarchy-lock-password"):
+        path = Path("/etc/pam.d") / service
+        if not path.exists():
+            path = Path("/usr/lib/pam.d") / service
+        try:
+            patched = "/usr/local/lib/vaultys-omarchy/pam-check" in path.read_text()
+            sections.append((f"PAM {service}", "Vaultys adapter present" if patched else "No Vaultys adapter"))
+        except OSError:
+            sections.append((f"PAM {service}", "Not present or unreadable"))
+    return "\n".join(f"\n=== {title} ===\n{body}\n" for title, body in sections)
+
+
+def display(text):
+    pager = shutil.which("less")
+    if sys.stdout.isatty() and pager:
+        subprocess.run([pager, "-F", "-X"], input=text, text=True,
+                       env={**os.environ, "LESSSECURE": "1"})
+    else:
+        print(text)
+
+
+def export_report(text, directory="/var/tmp"):
+    with tempfile.NamedTemporaryFile(mode="w", prefix="vaultys-diagnostics-", suffix=".txt",
+                                     dir=directory, delete=False) as report:
+        os.fchmod(report.fileno(), 0o600)
+        report.write(text)
+        # Make reports readable by the desktop user who invoked sudo.
+        username = os.environ.get("SUDO_USER", "")
+        if username and os.geteuid() == 0:
+            user = pwd.getpwnam(username)
+            os.fchown(report.fileno(), user.pw_uid, user.pw_gid)
+        return report.name
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ("status", "logs", "previous", "live", "export"):
+        raise SystemExit("Usage: vaultys-omarchy diagnostics {status|logs|previous|live|export}")
+    action = sys.argv[1]
+    _, username = account_summary()
+    hostname = socket.gethostname()
+    names = (username, os.environ.get("SUDO_USER", ""), hostname, hostname.split(".")[0])
+    clean = lambda text: redact(text, names)
+    if action == "live":
+        print("Following service logs. Reproduce the issue; press Ctrl+C to return.", flush=True)
+        try:
+            with subprocess.Popen(journal(follow=True), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, errors="replace") as process:
+                try:
+                    for line in process.stdout:
+                        print(clean(line), end="", flush=True)
+                finally:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+        except KeyboardInterrupt:
+            pass
+        except OSError as error:
+            print(f"Live journal unavailable: {error}")
+        return
+    if action in ("logs", "previous"):
+        boot = "-1" if action == "previous" else "0"
+        display(clean(run(journal(boot)) + "\n=== Desktop logs ===\n" + desktop_journal(username, boot)))
+        return
+    report = "VaultysID diagnostics — " + datetime.datetime.now(datetime.timezone.utc).isoformat() + "\n"
+    report += "Common credentials and identifiers filtered. Review before sharing.\n" + status()
+    if action == "export":
+        for boot, title in (("0", "Current boot"), ("-1", "Previous boot")):
+            report += f"\n=== {title}: services ===\n" + run(journal(boot))
+            report += f"\n=== {title}: desktop ===\n" + desktop_journal(username, boot)
+            report += f"\n=== {title}: graphics, camera and Bluetooth kernel logs ===\n" + run([
+                "journalctl", "--boot", boot, "--dmesg", "--no-pager", "--output", "short-iso", "-n", "200",
+                "--grep", "(?i)drm|gpu|egl|mesa|video|uvc|camera|bluetooth|firmware"])
+        path = export_report(clean(report))
+        print(f"Report saved to: {path}\nAttach this text file when reporting the issue. Review it before sharing.")
+    else:
+        display(clean(report))
+
+
+if __name__ == "__main__":
+    main()

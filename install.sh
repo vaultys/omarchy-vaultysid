@@ -7,7 +7,7 @@ if [[ $# == 0 ]]; then
     set -- --help
 fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    printf '%s\n' 'Usage: vaultys-omarchy {configure|list-ids|enroll [NAME] [peerjs|ble]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
+    printf '%s\n' 'Usage: vaultys-omarchy {configure|diagnostics [status|logs|previous|live|export]|list-ids|enroll [NAME] [peerjs|ble]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}' \
         'From a source checkout, run ./setup.sh for guided installation.'
     exit 0
 fi
@@ -51,6 +51,11 @@ if [[ ${1:-} == configure ]]; then
     exec "$lib/manage"
 fi
 
+if [[ ${1:-} == diagnostics ]]; then
+    [[ $# -le 2 ]] || die "Usage: vaultys-omarchy diagnostics [status|logs|previous|live|export]"
+    exec "$lib/diagnostics" "${2:-status}"
+fi
+
 install -d -m 0755 "$config"
 exec 9>"$config/install.lock"
 /usr/bin/flock -x 9
@@ -79,7 +84,7 @@ case ${1:-} in
         touch "$config/installed-accounts"
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
-        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,ble-peripheral} "$lib/"
+        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,ble-peripheral} "$lib/"
         install -m 0755 install.sh "$lib/install.sh"
         install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
         install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"

@@ -8,6 +8,28 @@ run() {
         printf '\n%s\n' 'The change did not complete. Review the error above.'
     fi
 }
+diagnostics_menu() {
+    local choice
+    while true; do
+        printf '\n%s\n' 'VaultysID logs and diagnostics' \
+            '1) Service, graphics, Bluetooth and configuration status' \
+            '2) Recent logs (current boot)' \
+            '3) Logs from previous boot' \
+            '4) Follow service logs live (Ctrl+C to return)' \
+            '5) Export a diagnostic report to share' \
+            '0) Back'
+        read -r -p 'Choose: ' choice || return 0
+        case $choice in
+            1) run diagnostics status ;;
+            2) run diagnostics logs ;;
+            3) run diagnostics previous ;;
+            4) run diagnostics live ;;
+            5) run diagnostics export ;;
+            0) return 0 ;;
+            *) printf '%s\n' 'Choose a number from the menu.' ;;
+        esac
+    done
+}
 while true; do
     printf '\n%s\n' 'VaultysID configuration'
     run list-ids
@@ -19,6 +41,7 @@ while true; do
         '5) Set required approvals (m of n)' \
         '6) Enable login and/or unlock screens' \
         '7) Disable QR authentication and restore screens' \
+        '8) Explore logs and export diagnostics' \
         '0) Close'
     read -r -p 'Choose: ' choice || exit 0
     case $choice in
@@ -55,6 +78,7 @@ while true; do
             read -r -p 'Disable QR authentication and restore the stock screens? [y/N] ' answer
             if [[ $answer == y || $answer == Y ]]; then run stop; fi
             ;;
+        8) diagnostics_menu ;;
         0) exit 0 ;;
         *) printf '%s\n' 'Choose a number from the menu.' ;;
     esac
