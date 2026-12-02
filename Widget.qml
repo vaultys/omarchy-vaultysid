@@ -12,12 +12,16 @@ BarWidget {
     property string activeAction: ""
     property string stderrText: ""
     property bool receivedResult: false
+    property string updateState: "idle"
+    property string lastUpdate: ""
+    readonly property bool updating: updateState === "running"
     readonly property string directory: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, ""))
 
     function open() {
         if (bar && bar.sessionLocked) return
         opened = true
         refresh()
+        pollUpdate()
     }
     function close() {
         if (activeAction === "enroll" && operation.running) operation.write("cancel\n")
@@ -26,15 +30,35 @@ BarWidget {
     function refresh() {
         if (!statusProcess.running) statusProcess.running = true
     }
+    function pollUpdate() {
+        if (!updateStatus.running) updateStatus.running = true
+    }
+    function showUpdate(value) {
+        if (value.event !== "update" || value.state === "idle") return
+        const snapshot = JSON.stringify(value)
+        if (snapshot === lastUpdate) return
+        lastUpdate = snapshot
+        updateState = value.state
+        management.message = value.stage || "Updating VaultysID…"
+        management.output = value.output || ""
+        if (value.state === "running") management.page = "activity"
+        if (value.state !== "running") refresh()
+    }
+    Component.onCompleted: pollUpdate()
+    Timer { interval: 1500; repeat: true; running: root.opened || root.updating; onTriggered: root.pollUpdate() }
     function act(action, args) {
-        if (operation.running) return
+        if (operation.running || updating) return
         activeAction = action
         stderrText = ""
         receivedResult = false
         management.output = ""
         management.frame = ""
-        management.message = action === "enroll" ? "Authorize enrollment, then scan the QR." : "Waiting for administrator authorization…"
-        operation.command = action === "install"
+        if (action === "diagnostics" || action === "update" || action === "install") management.page = "activity"
+        management.message = action === "update" ? "Starting repository update…"
+            : action === "enroll" ? "Authorize enrollment, then scan the QR." : "Waiting for administrator authorization…"
+        operation.command = action === "update"
+            ? ["/usr/bin/python3", "-I", directory + "native/updater", "start", directory]
+            : action === "install"
             ? ["pkexec", "/usr/bin/bash", directory + "native/gui-install"]
             : ["pkexec", "/usr/local/lib/vaultys-omarchy/gui", action].concat(args)
         operation.running = true
@@ -43,6 +67,16 @@ BarWidget {
     Connections {
         target: root.bar
         function onSessionLockedChanged() { if (root.bar.sessionLocked) root.close() }
+    }
+
+    Process {
+        id: updateStatus
+        command: ["/usr/bin/python3", "-I", root.directory + "native/updater", "status"]
+        stdout: SplitParser {
+            onRead: function(line) {
+                try { root.showUpdate(JSON.parse(line)) } catch (error) { /* retain the last valid job status */ }
+            }
+        }
     }
 
     Process {
@@ -66,7 +100,10 @@ BarWidget {
             onRead: function(line) {
                 try {
                     const value = JSON.parse(line)
-                    if (value.event === "enrollment") {
+                    if (value.event === "update") {
+                        root.receivedResult = true
+                        root.showUpdate(value)
+                    } else if (value.event === "enrollment") {
                         management.frame = value.frame
                         management.message = value.message
                     } else if (value.event === "result") {
@@ -96,18 +133,19 @@ BarWidget {
         anchorItem: button
         open: root.opened
         // Yield keyboard/pointer ownership to the graphical polkit prompt.
-        yielding: operation.running
+        yielding: operation.running || root.updating
         focusTarget: management
-        contentWidth: fittedContentWidth(560)
-        contentHeight: cappedContentHeight(700)
+        contentWidth: fittedContentWidth(400)
+        contentHeight: fittedContentHeight(management.implicitHeight, 700)
 
         Management {
             id: management
             anchors.fill: parent
-            busy: operation.running
+            font.family: root.bar && root.bar.fontFamily ? root.bar.fontFamily : "monospace"
+            busy: operation.running || root.updating
             enrolling: root.activeAction === "enroll"
+            updating: root.updating || root.activeAction === "update"
             onAction: function(name, args) { root.act(name, args) }
-            onRefreshRequested: root.refresh()
             onCloseRequested: root.close()
             onCancelRequested: if (operation.running) operation.write("cancel\n")
         }

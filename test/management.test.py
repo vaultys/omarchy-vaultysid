@@ -26,7 +26,7 @@ class ManagementTests(unittest.TestCase):
         self.view.setResizeMode(QQuickView.SizeRootObjectToView)
         self.view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1] / 'Management.qml')))
         self.assertNotEqual(self.view.status(), QQuickView.Error)
-        self.view.resize(520, 660)
+        self.view.resize(380, 600)
         self.view.show()
         self.root = self.view.rootObject()
         self.root.setProperty('account', {'installed': True, 'username': 'tester', 'approvalThreshold': 2,
@@ -49,6 +49,8 @@ class ManagementTests(unittest.TestCase):
         return self.root.findChild(QObject, name)
 
     def test_existing_threshold_survives_identity_count_refresh(self):
+        self.button('Required approvals').clicked.emit()
+        self.assertEqual(self.root.property('page'), 'policy')
         self.assertEqual(self.field('approvalThreshold').property('value'), 2)
         self.field('approvalThreshold').setProperty('value', 3)
         self.button('Apply').clicked.emit()
@@ -58,7 +60,9 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(self.events, [('threshold', ['3'])])
 
     def test_enrollment_has_name_and_mode_and_disables_other_changes(self):
-        self.field('identityName').setProperty('text', 'New phone')
+        self.button('Allowed identities').clicked.emit()
+        self.button('Enroll a VaultysID').clicked.emit()
+        self.field('enrollmentName').setProperty('text', 'New phone')
         self.button('Enroll by QR').clicked.emit()
         self.assertEqual(self.events, [('enroll', ['New phone', 'peerjs'])])
         self.root.setProperty('busy', True)
@@ -71,6 +75,7 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(cancelled, [True])
 
     def test_remove_needs_explicit_confirmation(self):
+        self.button('Allowed identities').clicked.emit()
         self.root.setProperty('selectedDid', 'did:vaultys:' + 'b' * 40)
         self.button('Remove').clicked.emit()
         self.assertEqual(self.events, [])
@@ -81,14 +86,29 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(self.events, [('remove-id', ['did:vaultys:' + 'b' * 40])])
 
     def test_screen_changes_and_log_export_use_expected_actions(self):
-        self.field('managementTabs').setProperty('currentIndex', 1)
+        self.button('Screens').clicked.emit()
         self.button('Enable selected screens').clicked.emit()
         self.assertEqual(self.events, [])
         self.button('Confirm').clicked.emit()
         self.assertEqual(self.events[-1], ('enable-native', ['both']))
-        self.field('managementTabs').setProperty('currentIndex', 2)
+        self.root.setProperty('page', 'home')
+        self.button('Logs & diagnostics').clicked.emit()
         self.button('Export report to share').clicked.emit()
         self.assertEqual(self.events[-1], ('diagnostics', ['export']))
+
+    def test_update_requires_confirmation_and_has_a_distinct_action(self):
+        self.button('Update VaultysID').clicked.emit()
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.root.property('confirmation'), 'update')
+        self.button('Confirm').clicked.emit()
+        self.assertEqual(self.events, [('update', [])])
+
+    def test_home_uses_compact_rows_without_refresh_or_close_buttons(self):
+        self.assertEqual(self.root.property('page'), 'home')
+        labels = [obj.property('text') for obj in self.root.findChildren(QObject) if hasattr(obj, 'clicked')]
+        self.assertNotIn('Refresh', labels)
+        self.assertNotIn('×', labels)
+        self.assertLess(self.root.property('implicitHeight'), 380)
 
 
 if __name__ == '__main__':

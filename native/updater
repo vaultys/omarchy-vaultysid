@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+"""User-owned update job, detached so a plugin reload cannot interrupt it."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+PLUGIN_ID = 'vaultys.vaultysid'
+
+
+def state_directory():
+    return Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'vaultys-omarchy/update'
+
+
+def save(directory, **state):
+    state['updatedAt'] = time.time_ns()
+    with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            os.fchmod(file.fileno(), 0o600)
+            json.dump(state, file)
+            file.flush()
+            os.replace(temporary, directory / 'status.json')
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def status(directory):
+    path = directory / 'status.json'
+    if not path.exists():
+        return dict(event='update', state='idle', output='')
+    state = json.loads(path.read_text())
+    if state['state'] == 'running':
+        with (directory / 'lock').open('a+') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                # Re-read after locking: the worker may have just finished.
+                state = json.loads(path.read_text())
+                if state['state'] == 'running':
+                    state.update(state='failed', stage='The updater stopped unexpectedly. Retry the update.')
+                    save(directory, **state)
+    log = directory / 'output.log'
+    output = ''
+    if log.exists():
+        with log.open('rb') as file:
+            file.seek(max(0, log.stat().st_size - 24000))
+            output = file.read().decode('utf-8', errors='replace')
+    return dict(state, event='update', output=output)
+
+
+def start(repository, directory):
+    if os.geteuid() == 0:
+        raise ValueError('Start updates from the desktop user, not root.')
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / 'lock').open('a+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('A VaultysID update is already running.')
+        save(directory, state='running', stage='Starting repository update…')
+        with (directory / 'output.log').open('w') as log:
+            try:
+                subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()),
+                                  'run', str(repository), str(directory), str(lock.fileno())],
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=True, pass_fds=(lock.fileno(),))
+            except OSError:
+                save(directory, state='failed', stage='Unable to start the updater.')
+                raise
+    return status(directory)
+
+
+def command(argv, capture=False, timeout=120):
+    print('+ ' + ' '.join(map(str, argv)), flush=True)
+    result = subprocess.run(list(map(str, argv)), stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.STDOUT, text=True, timeout=timeout,
+                            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0',
+                                 'GIT_SSH_COMMAND': 'ssh -oBatchMode=yes'})
+    if capture and result.stdout:
+        print(result.stdout, end='', flush=True)
+    if result.returncode:
+        raise ValueError(f'{argv[0]} failed (exit {result.returncode}). See the output below.')
+    return result.stdout.strip() if capture else ''
+
+
+def update_repository(repository):
+    if os.geteuid() == 0:
+        raise ValueError('Repository updates must run as the desktop user.')
+    repository = repository.resolve()
+    before = command(['git', '-C', repository, 'rev-parse', 'HEAD'], capture=True)
+    dirty = command(['git', '-C', repository, 'status', '--porcelain'], capture=True)
+    if dirty:
+        raise ValueError('The plugin checkout has local changes. Commit or move them before updating; nothing was overwritten.')
+    installed = Path.home() / '.config/omarchy/plugins' / PLUGIN_ID
+    if repository == installed.resolve() and shutil.which('omarchy'):
+        command(['omarchy', 'plugin', 'update', PLUGIN_ID, '--yes'])
+    else:
+        # Manual Git installations also follow the origin default branch.
+        command(['git', '-C', repository, 'fetch', 'origin', 'HEAD'])
+        command(['git', '-C', repository, 'merge', '--ff-only', 'FETCH_HEAD'])
+        if shutil.which('omarchy'):
+            command(['omarchy', 'plugin', 'validate', repository])
+    after = command(['git', '-C', repository, 'rev-parse', 'HEAD'], capture=True)
+    return before, after
+
+
+def worker(repository, directory, lock_fd):
+    # The inherited flock covers fetching, authorization and installation.
+    with os.fdopen(lock_fd, 'a+'):
+        try:
+            save(directory, state='running', stage='Fetching the latest repository code…')
+            before, after = update_repository(repository)
+            save(directory, state='running', stage='Authorize installation of the updated system files…',
+                 previousCommit=before, commit=after)
+            command(['pkexec', '/usr/bin/bash', repository / 'native/gui-install', '--revision', after], timeout=1800)
+            save(directory, state='done', stage=f'Updated repository and system files to {after[:12]}.',
+                 previousCommit=before, commit=after)
+        except Exception as error:
+            print(str(error), flush=True)
+            save(directory, state='failed', stage=str(error))
+            return 1
+    return 0
+
+
+def main():
+    os.umask(0o077)
+    try:
+        action, *args = sys.argv[1:]
+        if action == 'run' and len(args) == 3:
+            return worker(Path(args[0]), Path(args[1]), int(args[2]))
+        if action == 'start' and len(args) == 1:
+            result = start(Path(args[0]).resolve(), state_directory())
+        elif action == 'status' and not args:
+            result = status(state_directory())
+        else:
+            raise ValueError('Usage: updater {start CHECKOUT|status}')
+        print(json.dumps(result), flush=True)
+        return 0
+    except (ValueError, OSError) as error:
+        print(json.dumps(dict(event='result', ok=False, output=str(error))), flush=True)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

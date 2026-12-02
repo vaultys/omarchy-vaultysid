@@ -7,8 +7,20 @@ set -euo pipefail
 [[ $(uname -s) == Linux && -x /usr/bin/pacman ]] || exit 1
 cd -- "$(dirname -- "$0")/.."
 username=$(/usr/bin/id -un "$PKEXEC_UID")
+revision=""
+if (( $# > 0 )); then
+    [[ $# == 2 && $1 == --revision && $2 =~ ^[0-9a-f]{40}$ ]] || exit 1
+    revision=$2
+fi
+printf '%s\n' 'Installing dependencies…'
 /usr/bin/pacman -S --needed --noconfirm nodejs chromium curl acl qrencode python bluez bluez-utils python-dbus-next polkit
 /usr/bin/systemctl enable bluetooth.service
 # Missing hardware must not prevent PeerJS/offline QR installation.
 /usr/bin/systemctl start bluetooth.service || true
+printf '%s\n' 'Installing VaultysID system files and restarting services…'
 /usr/bin/bash ./install.sh prepare "$username"
+if [[ -n $revision ]]; then
+    printf '%s\n' "$revision" > /usr/local/lib/vaultys-omarchy/SOURCE_REVISION
+    chmod 0644 /usr/local/lib/vaultys-omarchy/SOURCE_REVISION
+fi
+printf '%s\n' 'System installation completed.'
