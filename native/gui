@@ -1,0 +1,113 @@
+#!/usr/bin/python3 -I
+"""JSON bridge for the shell popup. Only fixed management actions are exposed."""
+import json
+import os
+from pathlib import Path
+import pwd
+import signal
+import subprocess
+import sys
+import threading
+
+LIBRARY = Path('/usr/local/lib/vaultys-omarchy')
+ACCOUNT = Path('/etc/vaultys-omarchy/account.json')
+ACTIONS = {'add-id': 2, 'rename-id': 2, 'remove-id': 1, 'threshold': 1,
+           'enable-native': 1, 'stop': 0, 'enroll': 2, 'diagnostics': 1}
+
+
+def emit(**data):
+    print(json.dumps(data), flush=True)
+
+
+def state():
+    data = json.loads(ACCOUNT.read_text()) if ACCOUNT.exists() else {}
+    entries = data.get('allowedIds')
+    if entries is None:
+        entries = [{'did': data['expectedDid'], 'label': 'Original VaultysID'}] if data.get('expectedDid') else []
+    # Never send machine keys, screen keys or arbitrary configuration fields.
+    return dict(installed=(LIBRARY / 'gui').is_file(), username=data.get('username', ''),
+                allowedIds=[dict(did=e['did'], label=e.get('label', '')) for e in entries],
+                approvalThreshold=data.get('approvalThreshold', 1))
+
+
+def command(action, args):
+    if action not in ACTIONS or len(args) != ACTIONS[action]:
+        raise ValueError('Unsupported action or argument count.')
+    if any(len(arg) > 1024 or any(not c.isprintable() for c in arg) for arg in args):
+        raise ValueError('Invalid argument.')
+    if action == 'diagnostics' and args[0] not in ('status', 'logs', 'previous', 'export'):
+        raise ValueError('Unsupported diagnostic view.')
+    if action == 'enroll' and args[1] not in ('peerjs', 'ble'):
+        raise ValueError('Choose PeerJS or Bluetooth.')
+    if action == 'enable-native' and args[0] not in ('both', 'login', 'unlock'):
+        raise ValueError('Choose login, unlock or both.')
+    return [str(LIBRARY / 'install.sh'), 'enroll-gui' if action == 'enroll' else action, *args]
+
+
+def execute(action, args):
+    argv = command(action, args)
+    if os.geteuid() != 0:
+        raise ValueError('Administrator authorization is required.')
+    # pkexec supplies the authenticated caller's UID; diagnostics exports must
+    # belong to that user, rather than become unreadable root-owned files.
+    env = dict(os.environ)
+    if env.get('PKEXEC_UID'):
+        env['SUDO_USER'] = pwd.getpwuid(int(env['PKEXEC_UID'])).pw_name
+    output = []
+    cancelled = threading.Event()
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors='replace', env=env, start_new_session=True) as process:
+        def cancel():
+            if process.poll() is None:
+                cancelled.set()
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+        def watch_input():
+            # Closing the popup/host also cancels enrollment via EOF.
+            try:
+                os.read(sys.stdin.fileno(), 1)
+            except OSError:
+                pass
+            cancel()
+
+        if action == 'enroll':
+            threading.Thread(target=watch_input, daemon=True).start()
+        def interrupted(signum, frame):
+            cancel()
+        old_handlers = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        try:
+            for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    event = None
+                if isinstance(event, dict) and event.get('event') == 'enrollment':
+                    emit(event='enrollment', frame=event.get('frame', ''), message=event.get('message', ''))
+                else:
+                    output.append(line)
+            code = process.wait()
+        finally:
+            for sig, handler in old_handlers.items():
+                signal.signal(sig, handler)
+    emit(event='result', ok=code == 0 and not cancelled.is_set(),
+         output='Enrollment cancelled.' if cancelled.is_set() else ''.join(output))
+
+
+def main():
+    try:
+        action, *args = sys.argv[1:]
+        if action == 'state' and not args:
+            emit(event='state', **state())
+        else:
+            execute(action, args)
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        emit(event='result', ok=False, output=str(error))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

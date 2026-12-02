@@ -84,7 +84,7 @@ case ${1:-} in
         touch "$config/installed-accounts"
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
-        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,ble-peripheral} "$lib/"
+        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,gui,ble-peripheral} "$lib/"
         install -m 0755 install.sh "$lib/install.sh"
         install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
         install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"
@@ -123,7 +123,7 @@ case ${1:-} in
         wait_for_broker
         printf '%s\n' 'VaultysID services are ready. Run sudo vaultys-omarchy configure to manage IDs, approval policy, and screens.'
         ;;
-    enroll)
+    enroll|enroll-gui)
         [[ $# -ge 1 && $# -le 3 ]] || die "Usage: vaultys-omarchy enroll [NAME] [peerjs|ble]"
         enrollment_mode=${3:-peerjs}
         [[ $enrollment_mode == peerjs || $enrollment_mode == ble ]] || die "Choose peerjs or ble for terminal enrollment."
@@ -132,7 +132,16 @@ case ${1:-} in
         /usr/bin/node "$lib/broker.mjs" begin-enrollment
         # Closing the root-only enrollment window also clears any unfinished proof.
         trap '/usr/bin/node "$lib/broker.mjs" end-enrollment || true' EXIT
-        did=$("$lib/enroll-terminal" "$enrollment_mode")
+        if [[ $1 == enroll-gui ]]; then
+            # Progress travels over fd 3; stdout remains the verified DID only.
+            # The GUI bridge signals the whole process group when cancelling.
+            trap 'exit 130' INT TERM HUP
+            exec 3>&1
+            did=$("$lib/enroll-terminal" "$enrollment_mode" --json)
+            exec 3>&-
+        else
+            did=$("$lib/enroll-terminal" "$enrollment_mode")
+        fi
         account_config add "$did" "${2:-}"
         /usr/bin/node "$lib/broker.mjs" end-enrollment
         trap - EXIT

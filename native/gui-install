@@ -1,0 +1,14 @@
+#!/bin/bash
+# Graphical bootstrap/update, authorized explicitly through pkexec.
+set -euo pipefail
+[[ $EUID == 0 && ${PKEXEC_UID:-} =~ ^[0-9]+$ && $PKEXEC_UID -ge 1000 ]] || {
+    printf '%s\n' 'Open installation from the VaultysID popup.' >&2; exit 1;
+}
+[[ $(uname -s) == Linux && -x /usr/bin/pacman ]] || exit 1
+cd -- "$(dirname -- "$0")/.."
+username=$(/usr/bin/id -un "$PKEXEC_UID")
+/usr/bin/pacman -S --needed --noconfirm nodejs chromium curl acl qrencode python bluez bluez-utils python-dbus-next polkit
+/usr/bin/systemctl enable bluetooth.service
+# Missing hardware must not prevent PeerJS/offline QR installation.
+/usr/bin/systemctl start bluetooth.service || true
+/usr/bin/bash ./install.sh prepare "$username"

@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -8,7 +9,8 @@ import time
 from urllib.error import URLError
 from urllib.request import build_opener, ProxyHandler, Request
 
-if not sys.stderr.isatty():
+graphical = len(sys.argv) == 3 and sys.argv[2] == "--json"
+if not graphical and not sys.stderr.isatty():
     sys.exit("Run enrollment in an interactive terminal.")
 
 key = json.loads(Path("/etc/vaultys-omarchy/native.json").read_text())["enroll"]
@@ -16,6 +18,8 @@ url = "http://localhost:46731/native/screen"
 opener = build_opener(ProxyHandler({}))
 end = time.monotonic() + 145
 shown = ""
+shown_frame = ""
+progress = os.fdopen(3, "w", closefd=False) if graphical else None
 mode = sys.argv[1] if len(sys.argv) > 1 else "peerjs"
 if mode not in ("peerjs", "ble"):
     sys.exit("Choose peerjs or ble for enrollment.")
@@ -34,7 +38,13 @@ while time.monotonic() < end:
     refresh = ""
     state = result["state"]
     invitation = result.get("invitation")
-    if invitation and shown != invitation:
+    frame = result.get("frame", "")
+    if graphical and frame and frame != shown_frame:
+        progress.write(json.dumps({"event": "enrollment", "frame": frame,
+                                   "message": "Scan and approve with the VaultysID you want to enroll."}) + "\n")
+        progress.flush()
+        shown_frame = frame
+    if not graphical and invitation and shown != invitation:
         subprocess.run(["/usr/bin/qrencode", "-t", "ANSIUTF8", "-m", "3", "-o", "-"],
                        input=invitation.encode(), stdout=sys.stderr, check=True)
         print("Scan and approve with the VaultysID you want to use.", file=sys.stderr)

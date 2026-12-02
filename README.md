@@ -24,9 +24,9 @@ Enable the plugin, then click the **Vaultys logo** in the bar. Or install and en
 omarchy plugin add https://github.com/vaultys/omarchy-vaultysid --enable
 ```
 
-The logo opens setup and configuration in a terminal. On first use it asks for sudo to install dependencies and system services, then opens the management menu. Enroll one or more VaultysIDs, set your required approval count, and enable login, unlocking, or both from that menu. Run setup as the desktop user you want to enroll. Existing IDs and policy are preserved during updates. The repository includes the built runtime, so no Node build tools or separate wallet-auth checkout are needed for installation.
+The logo opens a graphical management popup. Choose **Install VaultysID** on first use and authorize with Omarchy's graphical polkit prompt. Installation adds the dependencies and system services for your Linux account. Use **Identities** to enroll phones, manage allowed IDs, and set the required approval count; use **Screens** to enable login/unlocking or restore the stock screens; use **Diagnostics** to browse logs and export reports. Enrollment shows its QR directly in the popup. Existing IDs and policy are preserved during updates. The repository includes the built runtime, so no Node build tools or separate wallet-auth checkout are needed for installation.
 
-Omarchy's plugin installer clones and validates plugins; it does not run installation hooks or request sudo. Adding or enabling this plugin only adds the setup button. Click it to install the authentication services. This requires Omarchy's Quickshell plugin system; the existing screen compatibility checks still apply and setup stops if the installed screen layout is unsupported.
+Omarchy's plugin installer clones and validates plugins; it does not run installation hooks or request sudo. Adding or enabling this plugin only adds the management button. Click it to install the authentication services. The popup uses the shell's `KeyboardPanel` contract, Quickshell process APIs, and `pkexec` with a graphical polkit agent. It never asks for passwords inside the plugin. Each privileged operation requires administrator authorization; no passwordless policy is installed. The existing screen compatibility checks still apply and setup stops if the installed screen layout is unsupported. Terminal setup remains available as a fallback.
 
 For Omarchy versions without shell plugins, use a terminal:
 
@@ -58,19 +58,19 @@ The regular password field is available for the tested rollout. The previous rel
 
 ## Configure IDs and required approvals
 
-Click the Vaultys logo and choose configuration, or run:
+Click the Vaultys logo to open the graphical popup. For the terminal menu, run:
 
 ```bash
 sudo vaultys-omarchy configure
 ```
 
-The menu lists all allowed IDs and their names, and supports QR enrollment, adding a known full DID or fingerprint, renaming, removal, the required approval count, screen activation, and disabling QR authentication. These IDs all authorize the single Linux account selected during setup.
+The popup and terminal menu list all allowed IDs and their names, and support QR enrollment, adding a known full DID or fingerprint, renaming, removal, the required approval count, screen activation, and disabling QR authentication. These IDs all authorize the single Linux account selected during setup. In the popup, select an ID to rename or remove it. Policy changes, manual ID additions, screen changes, and disabling authentication have an explicit confirmation step.
 
 Use a **1-of-n** policy to let any allowed VaultysID connect. For **m-of-n**, enroll n distinct identities and set the required approval count to m. For example, enroll three IDs and set the count to 2 for **2-of-3** sign-in and unlocking. Each phone approves its own fresh challenge; the broker counts distinct verified IDs in the same authentication session and issues a single-use PAM response only when the threshold is met. Repeated approval by the same ID counts once. The screen shows progress and presents a new QR for the next signer.
 
 Approvals expire after five minutes and are scoped to login or unlocking. Returning to the password panel, changing the QR connection mode, or restarting the broker discards native partial approvals. Changing the ID list or threshold restarts the verifier and invalidates outstanding approvals and PAM codes. The threshold applies to VaultysID QR authentication; the existing Linux password and other stock authentication methods remain available.
 
-QR enrollment opens a temporary enrollment window through the root-only management socket. Choose PeerJS or BLE in the configuration menu, scan the terminal QR, and approve with the new VaultysID; its DID is added only after the proof is verified. QR login is paused while this window is open. Cancelling or timing out closes the window without adding an ID. A duplicate enrollment leaves the existing policy intact.
+QR enrollment opens a temporary enrollment window through the root-only management socket. Choose PeerJS or BLE, scan the QR in the popup (or terminal), and approve with the new VaultysID; its DID is added only after the proof is verified. QR login is paused while this window is open. Use **Cancel enrollment** or close the popup to cancel a pending enrollment; timing out also closes the window. A duplicate enrollment leaves the existing policy intact.
 
 The same operations are available individually:
 
@@ -92,7 +92,7 @@ The threshold must be between 1 and n. Lower it before removing an ID if removal
 - **Use offline QR** starts the webcam and shows the animated invitation. Scan it in VaultysID, approve, and face both devices toward each other. On a VM, the guest needs access to the webcam.
 - **Use Bluetooth** shows a static, one-time QR invitation. Scan it in the native VaultysID app and approve; the challenge and signed reply travel over encrypted BLE, with no Internet or computer webcam required. Login, unlocking, and enrollment use the same allowed IDs and m-of-n policy as the other connections.
 - To restore Omarchy’s stock screens and PAM, run `sudo /usr/local/bin/vaultys-omarchy stop`. This also works from a text console without the original checkout or plugin. You can also use `sudo ./install.sh stop` from the project folder. For password recovery alone, run `sudo /usr/local/lib/vaultys-omarchy/pam-config disable omarchy-lock-password sddm omarchy-login`.
-- Choose **Explore logs and export diagnostics** in configuration to see status, browse current or previous-boot logs, follow service logs while reproducing an issue, or export a report. In the log viewer, press `q` to return; in the live view, press Ctrl+C.
+- Open **Diagnostics** in the popup for status, current/previous-boot logs, and report export. The terminal menu's **Explore logs and export diagnostics** option also offers live service logs while reproducing an issue. In the terminal log viewer, press `q` to return; in the live view, press Ctrl+C.
 - An Omarchy update can replace its theme or lock files. Run `enable-native` again if needed. A password remains usable while the package reloads.
 
 The initial offline invitation stays still until the computer reads a QR frame from your phone. After approving on the phone, face the phone's QR toward the computer's webcam while keeping the computer's QR in the phone camera's view. **Face your phone’s QR code toward this computer’s webcam** means no matching phone frame has been decoded yet; **Exchanging animated QR codes…** means the return path is working. The camera light alone confirms access, but does not confirm that a phone frame has been decoded. Native screens receive the actual PNG with each update, so advancing frames cannot expire during a separate image download.
@@ -105,7 +105,7 @@ For a report from a text console, run `sudo vaultys-omarchy diagnostics export`.
 
 The Linux helper uses BlueZ's GATT/advertising APIs under the broker service account. It keeps BlueZ running alongside ordinary Bluetooth devices and does not grant raw-radio capabilities to Node. It registers a fresh service UUID derived from the QR session key, with encrypted `MORE`/`LAST` packets and the RX/TX characteristics used by WalletID's native BLE channel. It targets `vaultys://ble`, rather than the older `vaultys://bluetooth` Nordic UART demo protocol. The protocol reference is WalletID revision `3ab47e9501bf8800b9b2f1197d78c2e8adaef0eb`, particularly `src/lib/channels/proximity/{bleLink,proximityChannel}.ts` and the Android/iOS `BleTransport` implementations. Cancellation, expiry, or completion unregisters the temporary service; a valid signature is always required before PAM approval.
 
-Update the plugin with `omarchy plugin update vaultys.vaultysid`, then click the logo and choose **Install/update system files from this checkout** when offered. Plugin updates alone do not modify the installed services. After updating the QML adapters, use configuration to enable your screens again, then sign out and back in. To remove the integration, run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
+Update the plugin with `omarchy plugin update vaultys.vaultysid`, then click the logo and choose **Update system files** (or **Install VaultysID** when upgrading from a version without the graphical backend). Plugin updates alone do not modify the installed services. After updating the QML adapters, use **Screens** to enable your screens again, then sign out and back in. To remove the integration, restore the stock screens from the popup or run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
 
 The broker holds the machine identity in its own service account. The headless browser handles QR framing, the camera, and WebRTC. It forwards the exchange to the verifier. The verifier issues a short-lived PAM response only to the requesting greeter or lock screen after checking the allowed DIDs and required approval count. The native screen hands that response directly to its existing authentication method. The systemd socket reserves the loopback endpoint across broker restarts.
 
@@ -120,6 +120,10 @@ node --test test/airgap-exchange.test.mjs
 python3 test/account-config.test.py
 python3 test/patch-screens.test.py
 python3 test/ble-peripheral.test.py
+python3 -B test/gui.test.py
+python3 -B test/diagnostics.test.py
+# Optional Qt UI tests (requires PySide6):
+python3 -B test/management.test.py
 ```
 
 An optional browser regression test exercises the built headless runner with a simulated webcam. It renders and decodes actual QR images in both directions, then checks that the broker delivers changing frames and a verified approval to the native screen. Set `VAULTYS_BROWSER_TEST_DEPS` to a directory with `playwright-core`, `jsqr`, `pngjs`, and `qrcode` installed, and use an existing Chrome/Chromium executable:
