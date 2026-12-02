@@ -56,20 +56,22 @@ def status(directory):
     return dict(state, event='update', output=output)
 
 
-def start(repository, directory):
+def start(repository, directory, kind='update'):
     if os.geteuid() == 0:
         raise ValueError('Start updates from the desktop user, not root.')
+    if kind not in ('update', 'remove'):
+        raise ValueError('Unsupported maintenance action.')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / 'lock').open('a+') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError('A VaultysID update is already running.')
-        save(directory, state='running', stage='Starting repository update…')
+        save(directory, state='running', kind=kind, stage='Starting plugin removal…' if kind == 'remove' else 'Starting repository update…')
         with (directory / 'output.log').open('w') as log:
             try:
                 subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()),
-                                  'run', str(repository), str(directory), str(lock.fileno())],
+                                  'run', str(repository), str(directory), str(lock.fileno()), kind],
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                  start_new_session=True, pass_fds=(lock.fileno(),))
             except OSError:
@@ -112,10 +114,20 @@ def update_repository(repository):
     return before, after
 
 
-def worker(repository, directory, lock_fd):
+def worker(repository, directory, lock_fd, kind='update'):
     # The inherited flock covers fetching, authorization and installation.
     with os.fdopen(lock_fd, 'a+'):
         try:
+            if kind == 'remove':
+                installed = Path.home() / '.config/omarchy/plugins' / PLUGIN_ID
+                if os.geteuid() == 0 or repository.resolve() != installed.resolve():
+                    raise ValueError('Remove the managed shell plugin from your desktop account.')
+                save(directory, state='running', kind=kind, stage='Authorize restoring stock PAM and screens…')
+                command(['pkexec', '/usr/bin/bash', '/usr/local/lib/vaultys-omarchy/install.sh', 'stop'], timeout=180)
+                save(directory, state='running', kind=kind, stage='Removing the shell plugin…')
+                command(['omarchy', 'plugin', 'remove', PLUGIN_ID, '--yes'])
+                save(directory, state='done', kind=kind, stage='Plugin removed; stock authentication restored. Sign out and back in to unload the old screen.')
+                return 0
             save(directory, state='running', stage='Fetching the latest repository code…')
             before, after = update_repository(repository)
             save(directory, state='running', stage='Authorize installation of the updated system files…',
@@ -134,10 +146,10 @@ def main():
     os.umask(0o077)
     try:
         action, *args = sys.argv[1:]
-        if action == 'run' and len(args) == 3:
-            return worker(Path(args[0]), Path(args[1]), int(args[2]))
-        if action == 'start' and len(args) == 1:
-            result = start(Path(args[0]).resolve(), state_directory())
+        if action == 'run' and len(args) in (3, 4):
+            return worker(Path(args[0]), Path(args[1]), int(args[2]), args[3] if len(args) == 4 else 'update')
+        if action == 'start' and len(args) in (1, 2):
+            result = start(Path(args[0]).resolve(), state_directory(), args[1] if len(args) == 2 else 'update')
         elif action == 'status' and not args:
             result = status(state_directory())
         else:

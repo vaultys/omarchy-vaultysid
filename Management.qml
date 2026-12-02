@@ -16,9 +16,20 @@ Pane {
     property string selectedDid: ""
     property string confirmation: ""
     property var confirmationArgs: []
-    readonly property color foreground: "#eee8f5"
-    readonly property color muted: "#9b8ba9"
-    readonly property color accent: "#c5afd9"
+    property color foreground: systemColors.windowText
+    property color muted: mix(backgroundColor, foreground, 0.6)
+    property color accent: systemColors.highlight
+    property color backgroundColor: systemColors.window
+    property color borderColor: foreground
+    property color dangerColor: systemColors.text
+    property color warningColor: accent
+    property string maintenanceKind: "update"
+    readonly property color surfaceColor: mix(backgroundColor, foreground, 0.06)
+    readonly property color hoverColor: mix(backgroundColor, foreground, 0.10)
+    SystemPalette { id: systemColors; colorGroup: SystemPalette.Active }
+    function mix(a, b, amount) {
+        return Qt.rgba(a.r + (b.r - a.r) * amount, a.g + (b.g - a.g) * amount, a.b + (b.b - a.b) * amount, a.a)
+    }
     readonly property bool editable: !busy && confirmation === ""
     signal action(string name, var args)
     signal closeRequested()
@@ -28,21 +39,21 @@ Pane {
     implicitHeight: main.implicitHeight + topPadding + bottomPadding
     font.family: "monospace"
     font.pixelSize: 12
-    background: Rectangle { color: "#151019" }
+    background: Rectangle { color: root.backgroundColor }
     palette.windowText: foreground
     palette.text: foreground
     palette.buttonText: foreground
-    palette.button: "#241c2c"
-    palette.base: "#1c1622"
-    palette.window: "#151019"
-    palette.placeholderText: "#887994"
-    palette.light: "#493850"
-    palette.midlight: "#35283e"
-    palette.mid: "#5c4a66"
-    palette.dark: "#100c14"
-    palette.shadow: "#100c14"
+    palette.button: root.surfaceColor
+    palette.base: root.surfaceColor
+    palette.window: root.backgroundColor
+    palette.placeholderText: root.muted
+    palette.light: root.hoverColor
+    palette.midlight: root.hoverColor
+    palette.mid: root.muted
+    palette.dark: root.backgroundColor
+    palette.shadow: root.backgroundColor
     palette.highlight: accent
-    palette.highlightedText: "#151019"
+    palette.highlightedText: root.backgroundColor
     Keys.onEscapePressed: {
         if (confirmation !== "") confirmation = ""
         else if (page !== "home" && !enrolling) page = "home"
@@ -52,7 +63,7 @@ Pane {
     component Divider: Rectangle {
         Layout.fillWidth: true
         implicitHeight: 1
-        color: "#342a3b"
+        color: Qt.rgba(root.borderColor.r, root.borderColor.g, root.borderColor.b, root.borderColor.a * 0.22)
     }
     component MenuRow: AbstractButton {
         id: row
@@ -65,13 +76,13 @@ Pane {
         rightPadding: 8
         font: root.font
         hoverEnabled: true
-        background: Rectangle { color: row.hovered || row.visualFocus ? "#241c2c" : "transparent" }
+        background: Rectangle { color: row.hovered || row.visualFocus ? root.hoverColor : "transparent" }
         contentItem: RowLayout {
             spacing: 10
             Label {
                 text: row.text
                 textFormat: Text.PlainText
-                color: row.destructive ? "#dda3b3" : root.foreground
+                color: row.destructive ? root.dangerColor : root.foreground
                 font: row.font
                 Layout.fillWidth: true
                 opacity: row.enabled ? 1 : 0.4
@@ -94,7 +105,7 @@ Pane {
         font: root.font
         padding: 10
         hoverEnabled: true
-        background: Rectangle { color: control.hovered || control.visualFocus ? "#302438" : "#241c2c"; radius: 2 }
+        background: Rectangle { color: control.hovered || control.visualFocus ? root.hoverColor : root.surfaceColor; radius: 2 }
         contentItem: Label { text: control.text; font: control.font; color: root.accent; horizontalAlignment: Text.AlignHCenter; opacity: control.enabled ? 1 : 0.4 }
     }
     component Note: Label {
@@ -144,7 +155,7 @@ Pane {
             Rectangle {
                 Layout.preferredWidth: 7
                 Layout.preferredHeight: 7
-                color: root.busy ? "#d2b582" : root.account.installed ? root.accent : root.muted
+                color: root.busy ? root.warningColor : root.account.installed ? root.accent : root.muted
                 Accessible.role: Accessible.StaticText
                 Accessible.name: root.busy ? "Operation in progress" : root.account.installed ? "Installed" : "Not installed"
             }
@@ -160,7 +171,7 @@ Pane {
         RowLayout {
             visible: root.busy
             BusyIndicator { running: root.busy; Layout.preferredWidth: 18; Layout.preferredHeight: 18 }
-            Note { text: root.updating ? "Updating from repository…" : root.enrolling ? "Waiting for approval…" : "Working…" }
+            Note { text: root.updating ? (root.maintenanceKind === "remove" ? "Removing plugin…" : "Updating from repository…") : root.enrolling ? "Waiting for approval…" : "Working…" }
             ActionButton { visible: root.enrolling; text: "Cancel enrollment"; onClicked: root.cancelRequested() }
         }
         ColumnLayout {
@@ -171,6 +182,7 @@ Pane {
                 color: root.foreground
                 text: root.confirmation === "install" ? "Install dependencies and authentication services?"
                     : root.confirmation === "update" ? "Fetch the latest repository code and reinstall system files? Local changes will be preserved."
+                    : root.confirmation === "remove-plugin" ? "Restore stock PAM and screens, stop VaultysID services, and remove this plugin? Enrolled IDs are retained."
                     : root.confirmation === "stop" ? "Disable VaultysID and restore the stock screens?"
                     : root.confirmation === "remove-id" ? "Remove this allowed identity?\n" + root.confirmationArgs[0]
                     : root.confirmation === "threshold" ? "Require " + root.confirmationArgs[0] + " distinct approvals for each sign-in?"
@@ -210,6 +222,7 @@ Pane {
                         enabled: root.editable
                         onClicked: root.confirm(root.account.installed ? "update" : "install", [])
                     }
+                    MenuRow { visible: !!root.account.managedPlugin; text: "Remove plugin"; destructive: true; enabled: root.editable; onClicked: root.confirm("remove-plugin", []) }
                     Note { visible: !root.account.installed; text: "Set up sign-in and unlocking with your VaultysID. Installation requires administrator authorization."; topPadding: 10 }
                 }
                 ColumnLayout {
@@ -228,7 +241,7 @@ Pane {
                             text: modelData.label || "VaultysID"
                             padding: 8
                             indicator: Item {}
-                            background: Rectangle { color: identity.checked || identity.hovered ? "#241c2c" : "transparent" }
+                            background: Rectangle { color: identity.checked || identity.hovered ? root.surfaceColor : "transparent" }
                             contentItem: ColumnLayout {
                                 spacing: 5
                                 Label { text: identity.text; textFormat: Text.PlainText; color: root.foreground; font: root.font }

@@ -3,6 +3,9 @@ import QtQuick
 Item {
     id: root
     property bool listening: false
+    property color backgroundColor: systemColors.window
+    property color foregroundColor: systemColors.windowText
+    SystemPalette { id: systemColors; colorGroup: SystemPalette.Active }
     property int qrSize: 190
     property bool largeControls: false
     property string frame: ""
@@ -115,16 +118,16 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             text: root.message
-            color: "white"
+            color: root.foregroundColor
             style: Text.Outline
-            styleColor: "#101014"
+            styleColor: root.backgroundColor
             font.pixelSize: root.largeControls ? 19 : 14
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: root.requiredApprovals > 1
             text: root.approvals + " of " + root.requiredApprovals + " approvals · each VaultysID counts once"
-            color: "white"
+            color: root.foregroundColor
             font.pixelSize: root.largeControls ? 15 : 12
         }
         Image {
@@ -140,7 +143,7 @@ Item {
         }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
-            color: "#23242d"
+            color: Qt.tint(root.backgroundColor, Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.08))
             radius: 4
             width: modeLabel.implicitWidth + (root.largeControls ? 32 : 20)
             height: root.largeControls ? 42 : 27
@@ -148,7 +151,7 @@ Item {
             Text {
                 id: modeLabel
                 anchors.centerIn: parent
-                color: "white"
+                color: root.foregroundColor
                 font.pixelSize: root.largeControls ? 15 : 12
                 text: root.selectedMode === "airgap" ? "Use PeerJS" : "Use offline QR"
             }
@@ -163,7 +166,7 @@ Item {
         }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
-            color: "#23242d"
+            color: Qt.tint(root.backgroundColor, Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.08))
             radius: 4
             width: bluetoothLabel.implicitWidth + (root.largeControls ? 32 : 20)
             height: root.largeControls ? 42 : 27
@@ -173,7 +176,7 @@ Item {
             Text {
                 id: bluetoothLabel
                 anchors.centerIn: parent
-                color: "white"
+                color: root.foregroundColor
                 font.pixelSize: root.largeControls ? 15 : 12
                 text: root.selectedMode === "ble" ? "Use PeerJS" : "Use Bluetooth"
             }

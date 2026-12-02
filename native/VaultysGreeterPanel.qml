@@ -6,7 +6,11 @@ Item {
     property bool showVaultys: false
     property bool showPasswordSwitch: false
     property bool authenticationEnabled: true
-    property color backgroundColor: "#191922"
+    property color backgroundColor: systemColors.window
+    property color foregroundColor: systemColors.windowText
+    property color accentColor: systemColors.highlight
+    property color borderColor: foregroundColor
+    SystemPalette { id: systemColors; colorGroup: SystemPalette.Active }
 
     signal selectVaultys()
     signal selectPassword()
@@ -58,6 +62,8 @@ Item {
             height: implicitHeight
             listening: root.showVaultys && root.authenticationEnabled
             largeControls: true
+            backgroundColor: root.backgroundColor
+            foregroundColor: root.foregroundColor
             qrSize: Math.floor(Math.max(80, Math.min(560, parent.width - 36, parent.height - 190, root.height * 0.68)))
             onApproved: function(username, response) { root.approved(username, response) }
         }
@@ -73,8 +79,8 @@ Item {
         radius: 7
         visible: root.showVaultys || root.showPasswordSwitch
         enabled: root.authenticationEnabled
-        color: switchMouse.containsMouse ? "#454559" : "#292934"
-        border.color: "#77778a"
+        color: Qt.tint(root.backgroundColor, Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, switchMouse.containsMouse ? 0.16 : 0.08))
+        border.color: root.borderColor
 
         Accessible.role: Accessible.Button
         Accessible.name: switchLabel.text
@@ -83,7 +89,7 @@ Item {
         Text {
             id: switchLabel
             anchors.centerIn: parent
-            color: "white"
+            color: root.foregroundColor
             text: root.showVaultys ? "Use password" : "Use VaultysID"
             font.pixelSize: 16
         }

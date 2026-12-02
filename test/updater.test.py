@@ -115,6 +115,24 @@ class UpdaterTests(unittest.TestCase):
             self.assertEqual(updater.status(self.state)['state'], 'running')
         self.assertEqual(updater.status(self.state)['state'], 'failed')
 
+    def test_remove_restores_authentication_before_deleting_plugin(self):
+        repository = self.directory / '.config/omarchy/plugins/vaultys.vaultysid'
+        with tempfile.TemporaryFile() as lock, patch.object(updater.Path, 'home', return_value=self.directory), \
+             patch.object(updater, 'command') as command:
+            self.assertEqual(updater.worker(repository, self.state, os.dup(lock.fileno()), 'remove'), 0)
+        calls = [call.args[0] for call in command.call_args_list]
+        self.assertEqual(calls[0][-1], 'stop')
+        self.assertEqual(calls[1], ['omarchy', 'plugin', 'remove', 'vaultys.vaultysid', '--yes'])
+
+    def test_cleanup_failure_prevents_plugin_deletion(self):
+        repository = self.directory / '.config/omarchy/plugins/vaultys.vaultysid'
+        with tempfile.TemporaryFile() as lock, patch.object(updater.Path, 'home', return_value=self.directory), \
+             patch.object(updater, 'command', side_effect=ValueError('cleanup failed')) as command, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(updater.worker(repository, self.state, os.dup(lock.fileno()), 'remove'), 1)
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(updater.status(self.state)['state'], 'failed')
+
     def test_launch_is_detached_with_persistent_output_and_single_job_lock(self):
         with patch.object(updater.subprocess, 'Popen') as popen:
             updater.start(self.directory, self.state)

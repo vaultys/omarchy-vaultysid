@@ -26,7 +26,9 @@ def state():
         entries = [{'did': data['expectedDid'], 'label': 'Original VaultysID'}] if data.get('expectedDid') else []
     # Never send machine keys, screen keys or arbitrary configuration fields.
     revision = LIBRARY / 'SOURCE_REVISION'
+    managed = Path.home() / '.config/omarchy/plugins/vaultys.vaultysid'
     return dict(installed=(LIBRARY / 'gui').is_file(), username=data.get('username', ''),
+                managedPlugin=managed.is_dir() and managed.resolve() == Path(__file__).resolve().parent.parent,
                 installedRevision=revision.read_text().strip()[:12] if revision.exists() else '',
                 allowedIds=[dict(did=e['did'], label=e.get('label', '')) for e in entries],
                 approvalThreshold=data.get('approvalThreshold', 1))

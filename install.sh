@@ -41,6 +41,9 @@ wait_for_broker() {
 }
 
 start_services() {
+    if [[ -f $config/plugin-install.json ]]; then
+        systemctl enable --now vaultys-omarchy-plugin-watch.timer
+    fi
     systemctl start vaultys-omarchy.socket
     systemctl start vaultys-omarchy.service vaultys-omarchy-runner.service
     wait_for_broker
@@ -88,7 +91,7 @@ case ${1:-} in
         for chunk in dist/chunks/*.mjs; do install -m 0644 "$chunk" "$lib/chunks/${chunk##*/}"; done
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
-        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,gui,ble-peripheral} "$lib/"
+        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,gui,plugin-lifecycle,ble-peripheral} "$lib/"
         install -m 0755 install.sh "$lib/install.sh"
         install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
         install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"
@@ -109,9 +112,10 @@ case ${1:-} in
             mv -fT "$config/kiosk.key.new" "$config/kiosk.key"
         fi
         account_config prepare "$username" "$did"
+        "$lib/plugin-lifecycle" bind "$username" "$PWD"
         install -m 0644 system/vaultys-omarchy.service "$unit"
         "$lib/configure" "$username" native/VaultysInline.qml
-        install -m 0644 native/{vaultys-omarchy-runner.service,vaultys-omarchy.socket} /etc/systemd/system/
+        install -m 0644 native/{vaultys-omarchy-runner.service,vaultys-omarchy.socket,vaultys-omarchy-plugin-watch.service,vaultys-omarchy-plugin-watch.timer} /etc/systemd/system/
         if [[ -f $vt/90-vaultys-omarchy.conf ]]; then
             systemctl disable --now getty@tty8.service
             rm -f -- "$vt/90-vaultys-omarchy.conf"
@@ -120,6 +124,11 @@ case ${1:-} in
             /usr/bin/usermod --shell /usr/bin/nologin vaultys-qr
         fi
         systemctl daemon-reload
+        if [[ -f $config/plugin-install.json ]]; then
+            systemctl enable --now vaultys-omarchy-plugin-watch.timer
+        else
+            systemctl disable --now vaultys-omarchy-plugin-watch.timer
+        fi
         systemctl enable vaultys-omarchy.socket vaultys-omarchy.service vaultys-omarchy-runner.service
         systemctl stop vaultys-omarchy.socket vaultys-omarchy.service
         systemctl start vaultys-omarchy.socket
@@ -231,20 +240,34 @@ case ${1:-} in
         fi
         ;;
     stop)
-        "$lib/pam-config" disable "${services[@]}"
-        if [[ -x $lib/patch-screens ]]; then "$lib/patch-screens" disable unlock login greetd; fi
+        cleanup_failed=0
+        for stack in "${services[@]}"; do
+            "$lib/pam-config" disable "$stack" || cleanup_failed=1
+        done
+        if [[ -x $lib/patch-screens ]]; then
+            for screen in unlock login greetd; do
+                "$lib/patch-screens" disable "$screen" || cleanup_failed=1
+            done
+        fi
         if [[ -f $vt/90-vaultys-omarchy.conf ]]; then
-            systemctl disable --now getty@tty8.service
+            systemctl disable --now getty@tty8.service || cleanup_failed=1
             rm -f -- "$vt/90-vaultys-omarchy.conf"
         fi
         if [[ -f /etc/systemd/system/vaultys-omarchy-runner.service ]]; then
-            systemctl disable --now vaultys-omarchy-runner.service
+            systemctl disable --now vaultys-omarchy-runner.service || cleanup_failed=1
         fi
         if [[ -f /etc/systemd/system/vaultys-omarchy.socket ]]; then
-            systemctl disable --now vaultys-omarchy.socket
+            systemctl disable --now vaultys-omarchy.socket || cleanup_failed=1
         fi
-        systemctl disable --now vaultys-omarchy.service
-        systemctl daemon-reload
+        if [[ -f $unit ]]; then
+            systemctl disable --now vaultys-omarchy.service || cleanup_failed=1
+        fi
+        systemctl daemon-reload || cleanup_failed=1
+        (( cleanup_failed == 0 )) || die "Authentication cleanup was incomplete. Review the errors above and retry vaultys-omarchy stop."
+        if [[ -f /etc/systemd/system/vaultys-omarchy-plugin-watch.timer ]]; then
+            systemctl disable --now vaultys-omarchy-plugin-watch.timer
+        fi
+        printf '%s\n' 'Stock PAM and screens restored. Sign out and back in to unload already-running screen components.'
         ;;
     *)
         die "Usage: sudo ./install.sh {prepare USER [DID]|configure|list-ids|enroll [NAME] [peerjs|ble]|add-id DID NAME|remove-id DID|rename-id DID NAME|threshold M|enable-native unlock|login|both|disable-pam [SERVICE...]|stop}"

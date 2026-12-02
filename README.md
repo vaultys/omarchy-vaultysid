@@ -107,7 +107,13 @@ The Linux helper uses BlueZ's GATT/advertising APIs under the broker service acc
 
 Click **Update VaultysID** in the popup to fetch the latest repository code and reinstall the system files. Managed plugins use `omarchy plugin update vaultys.vaultysid --yes` after your confirmation; manual Git checkouts fetch `origin`'s default branch and fast-forward only. Git runs as the desktop user. Uncommitted changes or divergent history stop the update without overwriting local work. Administrator authorization is requested only after the repository update succeeds. The update runs independently of the shell, so Omarchy reloading the plugin cannot interrupt installation. Reopen the popup to see its progress or final result; the installed revision is shown after success. Logs and job status are stored under `${XDG_STATE_HOME:-~/.local/state}/vaultys-omarchy/update/`.
 
-When upgrading from an older popup that only reinstalls the existing checkout, first run `omarchy plugin update vaultys.vaultysid`, then reopen the popup and use **Update VaultysID** (or **Install VaultysID** when the graphical backend is not installed yet). Plugin updates alone do not modify the installed services. After updating the QML adapters, use **Screens** to enable your screens again, then sign out and back in. To remove the integration, restore the stock screens from the popup or run `sudo /usr/local/bin/vaultys-omarchy stop` before `omarchy plugin remove vaultys.vaultysid`. Removing or disabling the bar widget alone leaves authentication services installed. Recovery preserves your enrollment and machine identity for reuse.
+When upgrading from an older popup that only reinstalls the existing checkout, first run `omarchy plugin update vaultys.vaultysid`, then reopen the popup and use **Update VaultysID** (or **Install VaultysID** when the graphical backend is not installed yet). Plugin updates alone do not modify the installed services. After updating the QML adapters, use **Screens** to enable your screens again, then sign out and back in.
+
+For removal, choose **Remove plugin** in the main popup. It restores stock PAM and screens and stops the authentication services before asking Omarchy to remove the plugin. Cleanup failure stops deletion. Managed installations also install `vaultys-omarchy-plugin-watch.timer`, which checks every 15 seconds after startup: removing the plugin through Omarchy's own menu or CLI triggers the same cleanup even though Omarchy has no uninstall hook. The watcher stops itself after successful cleanup. It does not treat a disabled bar widget, a plugin reload, an unavailable home directory, or deletion of a standalone installer checkout as plugin removal. Enrollment and machine identity are retained for reuse. Disabling the bar widget alone keeps authentication enabled.
+
+For an older installation that was already removed without cleanup, run `sudo /usr/local/bin/vaultys-omarchy stop`. This works without the repository. Sign out and back in (or reboot) to unload already-running screen components; cleanup does not force a logout or restart the display manager. Install/update the system files once to enable the removal watcher on an existing installation.
+
+The popup binds to Omarchy's live `Commons.Color` palette, including popup surface, text, accent, borders and status colors. Native unlock and greetd panels inherit their host's theme colors too. After upgrading the adapters, re-enable the screens and start a fresh session to load these bindings.
 
 The broker holds the machine identity in its own service account. The headless browser handles QR framing, the camera, and WebRTC. It forwards the exchange to the verifier. The verifier issues a short-lived PAM response only to the requesting greeter or lock screen after checking the allowed DIDs and required approval count. The native screen hands that response directly to its existing authentication method. The systemd socket reserves the loopback endpoint across broker restarts.
 
@@ -127,6 +133,7 @@ python3 test/patch-screens.test.py
 python3 test/ble-peripheral.test.py
 python3 -B test/gui.test.py
 python3 -B test/updater.test.py
+python3 -B test/plugin-lifecycle.test.py
 python3 -B test/diagnostics.test.py
 # Optional Qt UI tests (requires PySide6):
 python3 -B test/management.test.py

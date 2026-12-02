@@ -8,7 +8,7 @@ os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 os.environ.setdefault('QT_QUICK_CONTROLS_STYLE', 'Basic')
 try:
     from PySide6.QtCore import QObject, QUrl
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtGui import QGuiApplication, QColor
     from PySide6.QtQuick import QQuickView
     from PySide6.QtTest import QTest
 except ImportError:
@@ -109,6 +109,25 @@ class ManagementTests(unittest.TestCase):
         self.assertNotIn('Refresh', labels)
         self.assertNotIn('×', labels)
         self.assertLess(self.root.property('implicitHeight'), 380)
+
+    def test_colors_update_without_recreating_popup(self):
+        for background, foreground in [('#fbfaf4', '#292522'), ('#18232b', '#eeeeee')]:
+            self.root.setProperty('backgroundColor', QColor(background))
+            self.root.setProperty('foreground', QColor(foreground))
+            QTest.qWait(20)
+            self.assertEqual(self.root.property('background').property('color').name(), background)
+            self.assertNotEqual(self.root.property('surfaceColor').name(), background)
+
+    def test_managed_plugin_removal_requires_confirmation(self):
+        account = self.root.property('account')
+        if hasattr(account, 'toVariant'):
+            account = account.toVariant()
+        account['managedPlugin'] = True
+        self.root.setProperty('account', account)
+        self.button('Remove plugin').clicked.emit()
+        self.assertEqual(self.events, [])
+        self.button('Confirm').clicked.emit()
+        self.assertEqual(self.events, [('remove-plugin', [])])
 
 
 if __name__ == '__main__':

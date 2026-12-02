@@ -1,0 +1,11 @@
+[Unit]
+Description=Detect removal of the VaultysID shell plugin
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=vaultys-omarchy-plugin-watch.service
+
+[Install]
+WantedBy=timers.target

@@ -16,6 +16,7 @@ UNITS = (
     "vaultys-omarchy.socket", "vaultys-omarchy.service",
     "vaultys-omarchy-runner.service", "greetd.service", "sddm.service",
     "bluetooth.service",
+    "vaultys-omarchy-plugin-watch.timer", "vaultys-omarchy-plugin-watch.service",
 )
 ACCOUNT = Path("/etc/vaultys-omarchy/account.json")
 

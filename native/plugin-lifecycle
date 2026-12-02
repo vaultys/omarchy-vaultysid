@@ -1,0 +1,63 @@
+#!/usr/bin/python3 -I
+"""Restore our own authentication adapters when a managed plugin is removed."""
+import json
+import os
+from pathlib import Path
+import pwd
+import subprocess
+import sys
+import tempfile
+
+RECORD = Path('/etc/vaultys-omarchy/plugin-install.json')
+CONTROLLER = '/usr/local/lib/vaultys-omarchy/install.sh'
+
+
+def managed_path(username):
+    return Path(pwd.getpwnam(username).pw_dir) / '.config/omarchy/plugins/vaultys.vaultysid'
+
+
+def bind(username, source):
+    path = managed_path(username)
+    if not path.is_dir() or path.resolve() != Path(source).resolve():
+        RECORD.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(mode='w', dir=RECORD.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            os.fchmod(file.fileno(), 0o600)
+            json.dump({'username': username}, file)
+            file.flush()
+            os.replace(temporary, RECORD)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def check():
+    if not RECORD.exists():
+        return
+    record = json.loads(RECORD.read_text())
+    path = managed_path(record['username'])
+    # An unavailable home/mount is not proof of removal. Omarchy's remove
+    # command leaves the plugins parent directory in place.
+    if not path.parent.is_dir() or path.is_dir():
+        return
+    print('Managed VaultysID plugin removed; restoring stock authentication.', flush=True)
+    subprocess.run([CONTROLLER, 'stop'], check=True, timeout=90)
+
+
+def main():
+    if os.geteuid() != 0:
+        raise ValueError('Run plugin lifecycle management as root.')
+    if sys.argv[1:] == ['check']:
+        check()
+    elif len(sys.argv) == 4 and sys.argv[1] == 'bind':
+        bind(sys.argv[2], sys.argv[3])
+    else:
+        raise ValueError('Usage: plugin-lifecycle {bind USER SOURCE|check}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

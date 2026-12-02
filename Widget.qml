@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Ui
+import qs.Commons as Commons
 
 BarWidget {
     id: root
@@ -14,6 +15,7 @@ BarWidget {
     property bool receivedResult: false
     property string updateState: "idle"
     property string lastUpdate: ""
+    property string maintenanceKind: "update"
     readonly property bool updating: updateState === "running"
     readonly property string directory: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, ""))
 
@@ -39,6 +41,7 @@ BarWidget {
         if (snapshot === lastUpdate) return
         lastUpdate = snapshot
         updateState = value.state
+        maintenanceKind = value.kind || "update"
         management.message = value.stage || "Updating VaultysID…"
         management.output = value.output || ""
         if (value.state === "running") management.page = "activity"
@@ -53,11 +56,11 @@ BarWidget {
         receivedResult = false
         management.output = ""
         management.frame = ""
-        if (action === "diagnostics" || action === "update" || action === "install") management.page = "activity"
+        if (action === "diagnostics" || action === "update" || action === "install" || action === "remove-plugin") management.page = "activity"
         management.message = action === "update" ? "Starting repository update…"
             : action === "enroll" ? "Authorize enrollment, then scan the QR." : "Waiting for administrator authorization…"
-        operation.command = action === "update"
-            ? ["/usr/bin/python3", "-I", directory + "native/updater", "start", directory]
+        operation.command = action === "update" || action === "remove-plugin"
+            ? ["/usr/bin/python3", "-I", directory + "native/updater", "start", directory, action === "remove-plugin" ? "remove" : "update"]
             : action === "install"
             ? ["pkexec", "/usr/bin/bash", directory + "native/gui-install"]
             : ["pkexec", "/usr/local/lib/vaultys-omarchy/gui", action].concat(args)
@@ -142,9 +145,17 @@ BarWidget {
             id: management
             anchors.fill: parent
             font.family: root.bar && root.bar.fontFamily ? root.bar.fontFamily : "monospace"
+            foreground: Commons.Color.popups.text
+            backgroundColor: Commons.Color.popups.background
+            accent: Commons.Color.accent
+            muted: Commons.Color.muted
+            borderColor: Commons.Color.popups.border
+            dangerColor: Commons.Color.urgent
+            warningColor: Commons.Color.warning
+            maintenanceKind: root.maintenanceKind
             busy: operation.running || root.updating
             enrolling: root.activeAction === "enroll"
-            updating: root.updating || root.activeAction === "update"
+            updating: root.updating || root.activeAction === "update" || root.activeAction === "remove-plugin"
             onAction: function(name, args) { root.act(name, args) }
             onCloseRequested: root.close()
             onCancelRequested: if (operation.running) operation.write("cancel\n")

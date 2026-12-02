@@ -24,6 +24,10 @@ LOCK_LOADER = '''    // VAULTYSID BEGIN
         z: 10
         source: "file:///usr/local/lib/vaultys-omarchy/unlock/VaultysGreeterPanel.qml"
         onLoaded: {
+            item.backgroundColor = Qt.binding(() => Commons.Color.background)
+            item.foregroundColor = Qt.binding(() => Commons.Color.lock.text)
+            item.accentColor = Qt.binding(() => Commons.Color.accent)
+            item.borderColor = Qt.binding(() => Commons.Color.lock.border)
             item.showVaultys = Qt.binding(() => root.vaultysPanelVisible && root.passwordText.length === 0)
             item.showPasswordSwitch = Qt.binding(() => !item.showVaultys)
             item.authenticationEnabled = Qt.binding(() => root.inputEnabled && !root.authenticatingPassword)
@@ -116,6 +120,9 @@ GREETD_LOADER = '''      // VAULTYSID BEGIN
         source: "file:///usr/local/lib/vaultys-omarchy/greetd/VaultysGreeterPanel.qml"
         onLoaded: {
           item.backgroundColor = Qt.binding(() => root.colors.background)
+          item.foregroundColor = Qt.binding(() => root.colors.foreground)
+          item.accentColor = Qt.binding(() => root.colors.accent)
+          item.borderColor = Qt.binding(() => root.colors.accent)
           item.showVaultys = Qt.binding(() => root.phase === "vaultys")
           item.showPasswordSwitch = Qt.binding(() => root.phase === "password")
           item.selectVaultys.connect(() => root.useVaultysPanel())
