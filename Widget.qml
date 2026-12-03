@@ -69,6 +69,8 @@ BarWidget {
 
     Connections {
         target: root.bar
+        // Older shells (4.5) expose no sessionLocked on the bar; skip the warning there.
+        ignoreUnknownSignals: true
         function onSessionLockedChanged() { if (root.bar.sessionLocked) root.close() }
     }
 
@@ -136,7 +138,12 @@ BarWidget {
         anchorItem: button
         open: root.opened
         // Yield keyboard/pointer ownership to the graphical polkit prompt.
-        yielding: operation.running || root.updating
+        // `yielding` only exists on newer shells (4.6+); bind it dynamically so
+        // the widget still loads on Omarchy 4.5, where the property is absent.
+        Component.onCompleted: {
+            if ("yielding" in popup)
+                popup.yielding = Qt.binding(function() { return operation.running || root.updating })
+        }
         focusTarget: management
         contentWidth: fittedContentWidth(400)
         contentHeight: fittedContentHeight(management.implicitHeight, 700)
@@ -151,7 +158,7 @@ BarWidget {
             muted: Commons.Color.muted
             borderColor: Commons.Color.popups.border
             dangerColor: Commons.Color.urgent
-            warningColor: Commons.Color.warning
+            warningColor: Commons.Color.warning !== undefined ? Commons.Color.warning : Commons.Color.accent
             maintenanceKind: root.maintenanceKind
             busy: operation.running || root.updating
             enrolling: root.activeAction === "enroll"
