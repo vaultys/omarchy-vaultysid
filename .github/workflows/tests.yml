@@ -1,0 +1,143 @@
+name: Tests
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python security and management (${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install simulated BlueZ test dependency
+        run: python -m pip install dbus-next==0.2.3
+      - name: Run all Python tests except the separate Qt suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in test/*.test.py; do
+            if [[ "$test" != test/management.test.py ]]; then
+              python -B "$test"
+            fi
+          done
+
+  runtime:
+    name: Runtime packaging (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Check shell syntax
+        run: |
+          for script in build.sh install.sh setup.sh native/manage native/runner system/vaultys-omarchy; do
+            bash -n "$script"
+          done
+      - name: Enforce marketplace runtime size budgets
+        run: node scripts/check-runtime-size.mjs dist
+      - name: Test release packaging and offline exchange handling
+        run: node --test test/runtime-package.test.mjs test/airgap-exchange.test.mjs
+
+  qt:
+    name: Qt 6.12 management UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+      QT_QUICK_CONTROLS_STYLE: Basic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libopengl0 libxkbcommon0
+      - name: Install Qt 6.12
+        run: python -m pip install PySide6==6.12.1
+      - name: Require Qt dependency (do not silently skip UI tests)
+        run: python -c 'from PySide6.QtCore import qVersion; assert qVersion().startswith("6.12."), qVersion()'
+      - name: Lint the management component
+        run: pyside6-qmllint Management.qml
+      - name: Test navigation, policy, themes and confirmations
+        run: python -B test/management.test.py
+
+  authentication:
+    name: Full QR and BLE authentication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      WALLET_AUTH_CHECKOUT: ${{ github.workspace }}/.ci/wallet-auth
+      VAULTYS_BROWSER_TEST_DEPS: ${{ github.workspace }}/test/browser-deps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Read recorded SDK revision
+        id: sdk
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const revision = readFileSync('dist/WALLET-AUTH-REVISION', 'utf8').trim();
+          if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error('Invalid SDK revision');
+          appendFileSync(process.env.GITHUB_OUTPUT, `revision=${revision}\n`);
+          JS
+      - name: Check out the exact SDK used by the bundled runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vaultys/wallet-auth
+          ref: ${{ steps.sdk.outputs.revision }}
+          path: .ci/wallet-auth
+          persist-credentials: false
+      - name: Build SDK test dependencies
+        run: |
+          npm install --global pnpm@12.15.0 --ignore-scripts --no-audit --no-fund
+          pnpm --dir "$WALLET_AUTH_CHECKOUT" --filter @vaultys/wallet-auth... install --frozen-lockfile
+          pnpm --dir "$WALLET_AUTH_CHECKOUT" --filter @vaultys/wallet-auth build
+      - name: Install locked browser test dependencies
+        run: npm ci --prefix test/browser-deps --ignore-scripts --no-audit --no-fund
+      - name: Install test Chromium and its system libraries
+        run: test/browser-deps/node_modules/.bin/playwright-core install --with-deps chromium
+      - name: Test the committed runtime, optical exchange and simulated BLE
+        run: >-
+          node --test
+          test/broker.test.mjs
+          test/ble-transport.test.mjs
+          test/native-airgap.test.mjs
+          test/native-ble.test.mjs

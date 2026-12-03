@@ -8,7 +8,7 @@ This integration supports Omarchy’s stock **SDDM** theme and the **greetd** gr
 
 ![PAM QR login screen with the VaultysID approval app overlaid](preview.png)
 
-Illustrative preview with a demo QR and the app's Playground approval example. See [preview sources](assets/preview.md).
+Illustrative preview with a demo QR and an Omarchy approval-screen composite. See [preview sources](assets/preview.md).
 
 ## Install
 
@@ -24,37 +24,43 @@ Enable the plugin, then click the **Vaultys logo** in the bar. Or install and en
 omarchy plugin add https://github.com/vaultys/omarchy-vaultysid --enable
 ```
 
-The logo opens a compact graphical management menu. Choose **Install VaultysID** on first use and authorize with Omarchy's graphical polkit prompt. Installation adds the dependencies and system services for your Linux account. Open **Allowed identities** to enroll and manage phones, **Required approvals** to set the threshold, **Screens** to enable login/unlocking or restore the stock screens, and **Logs & diagnostics** to browse logs and export reports. Enrollment shows its QR directly in the popup. Click outside to dismiss the popup; Escape returns to the main menu or closes it. Configuration refreshes when opening the menu and after changes. Existing IDs and policy are preserved during updates. The repository includes the built runtime, so no Node build tools or separate wallet-auth checkout are needed for installation.
+The logo opens a compact graphical management menu. System installation uses a root-owned trusted installer, bootstrapped once as described below. Once that helper is installed, **Install VaultysID** and **Update VaultysID** use Omarchy's graphical polkit prompt. The helper downloads and authenticates canonical upstream content itself; it never executes the user-writable plugin checkout.
 
-Omarchy's plugin installer clones and validates plugins; it does not run installation hooks or request sudo. Adding or enabling this plugin only adds the management button. Click it to install the authentication services. The popup uses the shell's `KeyboardPanel` contract, Quickshell process APIs, and `pkexec` with a graphical polkit agent. It never asks for passwords inside the plugin. Each privileged operation requires administrator authorization; no passwordless policy is installed. The existing screen compatibility checks still apply and setup stops if the installed screen layout is unsupported. Terminal setup remains available as a fallback.
+Open **Allowed identities** to enroll and manage phones, **Required approvals** to set the threshold, **Screens** to enable login/unlocking or restore the stock screens, and **Logs & diagnostics** to browse logs and export reports. Enrollment shows its QR directly in the popup. Click outside to dismiss it; Escape returns to the main menu or closes it. Configuration refreshes when opening the menu and after changes. Existing IDs and policy are preserved during updates.
 
-For Omarchy versions without shell plugins, use a terminal:
+### One-time trusted bootstrap (also required for older installations)
 
-```bash
-git clone https://github.com/vaultys/omarchy-vaultysid
-cd omarchy-vaultysid
-./setup.sh
-```
-
-For manual installation, run these commands from the project directory on Omarchy while signed in to the Linux user you want to enroll.
+Review `native/release-install` on the canonical GitHub repository before installing it. Run the following in a terminal on Omarchy. These commands obtain the initial helper over HTTPS directly into a root-controlled location; they do not elevate any file from your checkout. The trust anchor is the canonical Vaultys GitHub repository and the operating system's TLS trust store, not a local Git revision or a caller-provided digest.
 
 ```bash
-sudo pacman -S --needed nodejs chromium curl acl qrencode python bluez bluez-utils python-dbus-next
-sudo systemctl enable --now bluetooth.service
-sudo ./install.sh prepare "$(id -un)"
+sudo /usr/bin/install -d -o root -g root -m 0755 /usr/local/lib/vaultys-omarchy
+sudo /usr/bin/curl --disable --noproxy '*' --cacert /etc/ssl/cert.pem \
+  --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location \
+  https://raw.githubusercontent.com/vaultys/omarchy-vaultysid/main/native/release-install \
+  --output /usr/local/lib/vaultys-omarchy/release-install.new
+sudo /usr/bin/chown root:root /usr/local/lib/vaultys-omarchy/release-install.new
+sudo /usr/bin/chmod 0755 /usr/local/lib/vaultys-omarchy/release-install.new
+sudo /usr/bin/mv /usr/local/lib/vaultys-omarchy/release-install.new /usr/local/lib/vaultys-omarchy/release-install
+sudo /usr/local/lib/vaultys-omarchy/release-install --user "$(id -un)"
 ```
 
-If enrolling for the first time, run `sudo ./install.sh enroll`. Scan the QR displayed in the terminal and approve in VaultysID. The command associates the verified identity with your Linux account and displays its DID. Terminal enrollment uses PeerJS by default; use `sudo ./install.sh enroll "My phone" ble` to enroll over Bluetooth without Internet. For setup without either connection, pass a known DID or fingerprint as the final argument to `prepare`.
+The corrected installer must be published upstream before using this bootstrap. Do not use `sudo ./install.sh prepare`, elevate `native/gui-install`, or copy a checkout's helper into the root-owned location as a substitute. Installation refuses stages that are not protected and authenticated. If the helper is missing, the popup displays bootstrap instructions and fails closed.
 
-Activate the screens you use.
+The helper resolves the canonical repository's default-branch tip independently, downloads its Git tree over system-authenticated HTTPS, and checks every installation file's Git blob hash against that tree. It rejects unexpected revisions, redirects, symlinks, archive traversal, missing files, duplicate entries and hash mismatches before running package management or installer code. Downloads and extraction live under `/var/lib/vaultys-omarchy-installer` with root-only access. A requested revision is only a consistency check; it cannot select a fork, local changes or an arbitrary upstream object. `SOURCE_REVISION` and `VERIFIED_RELEASE.json` record the content that was actually installed.
+
+This authenticates source through GitHub/TLS; it is not an author-signature or independent code audit. The installed helper trusts subsequent canonical default-branch releases. Administrators may audit an immutable upstream commit when establishing the initial helper trust.
+
+Omarchy's plugin installer clones and validates plugins; it does not install system services. The repository includes the built runtime, so Node build tools and a separate wallet-auth checkout are unnecessary on the target machine. The popup uses the shell's `KeyboardPanel` contract, Quickshell process APIs, and a graphical polkit agent. It never requests passwords inside the plugin or installs a passwordless policy.
+
+For terminal management after bootstrap, use the installed command:
 
 ```bash
-sudo ./install.sh enable-native both
+sudo vaultys-omarchy configure
+sudo vaultys-omarchy enroll "My phone"
+sudo vaultys-omarchy enable-native both
 ```
 
-Use `enable-native unlock` for the lock screen alone. Log out and back in to load the Quickshell change. The greetd adapter requires Omarchy’s stock greeter for the enrolled Linux user and the `omarchy-login` PAM service. A machine configured to log in automatically may initially present the lock screen instead of SDDM. Full-disk encryption is handled before these screens, so open a LUKS disk with its normal credential.
-
-The regular password field is available for the tested rollout. The previous release’s VT8 kiosk is removed during setup. Enrollment information and the machine identity are reused.
+Terminal enrollment uses PeerJS by default; append `ble` to enroll over Bluetooth. Full-disk encryption is handled before login, so open a LUKS disk with its normal credential. Stock SDDM, greetd and lock-screen compatibility checks still apply. Sign out and back in after enabling the screen adapters.
 
 ## Configure IDs and required approvals
 
@@ -91,7 +97,7 @@ The threshold must be between 1 and n. Lower it before removing an ID if removal
 - **PeerJS** is the initial mode. Both devices need signaling and WebRTC connectivity. The default PeerServer is `0.peerjs.com`. Set `peerHost` in `/etc/vaultys-omarchy/account.json` to use a different secure PeerServer and restart the broker and runner.
 - **Use offline QR** starts the webcam and shows the animated invitation. Scan it in VaultysID, approve, and face both devices toward each other. On a VM, the guest needs access to the webcam.
 - **Use Bluetooth** shows a static, one-time QR invitation. Scan it in the native VaultysID app and approve; the challenge and signed reply travel over encrypted BLE, with no Internet or computer webcam required. Login, unlocking, and enrollment use the same allowed IDs and m-of-n policy as the other connections.
-- To restore Omarchy’s stock screens and PAM, run `sudo /usr/local/bin/vaultys-omarchy stop`. This also works from a text console without the original checkout or plugin. You can also use `sudo ./install.sh stop` from the project folder. For password recovery alone, run `sudo /usr/local/lib/vaultys-omarchy/pam-config disable omarchy-lock-password sddm omarchy-login`.
+- To restore Omarchy’s stock screens and PAM, run `sudo /usr/local/bin/vaultys-omarchy stop`. This also works from a text console without the original checkout or plugin. For password recovery alone, run `sudo /usr/local/lib/vaultys-omarchy/pam-config disable omarchy-lock-password sddm omarchy-login`.
 - Open **Logs & diagnostics** in the popup for status, current/previous-boot logs, and report export. The terminal menu's **Explore logs and export diagnostics** option also offers live service logs while reproducing an issue. In the terminal log viewer, press `q` to return; in the live view, press Ctrl+C.
 - An Omarchy update can replace its theme or lock files. Run `enable-native` again if needed. A password remains usable while the package reloads.
 
@@ -105,9 +111,9 @@ For a report from a text console, run `sudo vaultys-omarchy diagnostics export`.
 
 The Linux helper uses BlueZ's GATT/advertising APIs under the broker service account. It keeps BlueZ running alongside ordinary Bluetooth devices and does not grant raw-radio capabilities to Node. It registers a fresh service UUID derived from the QR session key, with encrypted `MORE`/`LAST` packets and the RX/TX characteristics used by WalletID's native BLE channel. It targets `vaultys://ble`, rather than the older `vaultys://bluetooth` Nordic UART demo protocol. The protocol reference is WalletID revision `3ab47e9501bf8800b9b2f1197d78c2e8adaef0eb`, particularly `src/lib/channels/proximity/{bleLink,proximityChannel}.ts` and the Android/iOS `BleTransport` implementations. Cancellation, expiry, or completion unregisters the temporary service; a valid signature is always required before PAM approval.
 
-Click **Update VaultysID** in the popup to fetch the latest repository code and reinstall the system files. Managed plugins use `omarchy plugin update vaultys.vaultysid --yes` after your confirmation; manual Git checkouts fetch `origin`'s default branch and fast-forward only. Git runs as the desktop user. Uncommitted changes or divergent history stop the update without overwriting local work. Administrator authorization is requested only after the repository update succeeds. The update runs independently of the shell, so Omarchy reloading the plugin cannot interrupt installation. Reopen the popup to see its progress or final result; the installed revision is shown after success. Logs and job status are stored under `${XDG_STATE_HOME:-~/.local/state}/vaultys-omarchy/update/`.
+Click **Update VaultysID** in the popup to fetch the latest repository code and reinstall the system files. Managed plugins use `omarchy plugin update vaultys.vaultysid --yes` after your confirmation; manual Git checkouts fetch `origin`'s default branch and fast-forward only. Git runs as the desktop user. The root-owned helper independently authenticates the canonical revision and uses its own protected download, rather than installing that checkout. Uncommitted changes or divergent history stop the update without overwriting local work. Administrator authorization is requested only after the repository update succeeds. The update runs independently of the shell, so Omarchy reloading the plugin cannot interrupt installation. Reopen the popup to see its progress or final result; the installed revision is shown after success. Logs and job status are stored under `${XDG_STATE_HOME:-~/.local/state}/vaultys-omarchy/update/`.
 
-When upgrading from an older popup that only reinstalls the existing checkout, first run `omarchy plugin update vaultys.vaultysid`, then reopen the popup and use **Update VaultysID** (or **Install VaultysID** when the graphical backend is not installed yet). Plugin updates alone do not modify the installed services. After updating the QML adapters, use **Screens** to enable your screens again, then sign out and back in.
+When upgrading from an older popup that only reinstalls the existing checkout, first run `omarchy plugin update vaultys.vaultysid`, complete the one-time trusted bootstrap, then reopen the popup and use **Update VaultysID**. Plugin updates alone do not modify the installed services. After updating the QML adapters, use **Screens** to enable your screens again, then sign out and back in.
 
 For removal, choose **Remove plugin** in the main popup. It restores stock PAM and screens and stops the authentication services before asking Omarchy to remove the plugin. Cleanup failure stops deletion. Managed installations also install `vaultys-omarchy-plugin-watch.timer`, which checks every 15 seconds after startup: removing the plugin through Omarchy's own menu or CLI triggers the same cleanup even though Omarchy has no uninstall hook. The watcher stops itself after successful cleanup. It does not treat a disabled bar widget, a plugin reload, an unavailable home directory, or deletion of a standalone installer checkout as plugin removal. Enrollment and machine identity are retained for reuse. Disabling the bar widget alone keeps authentication enabled.
 
@@ -118,6 +124,8 @@ The popup binds to Omarchy's live `Commons.Color` palette, including popup surfa
 The broker holds the machine identity in its own service account. The headless browser handles QR framing, the camera, and WebRTC. It forwards the exchange to the verifier. The verifier issues a short-lived PAM response only to the requesting greeter or lock screen after checking the allowed DIDs and required approval count. The native screen hands that response directly to its existing authentication method. The systemd socket reserves the loopback endpoint across broker restarts.
 
 ## Build and verify
+
+GitHub Actions runs on every push, pull request and manual dispatch. The workflow tests security and management helpers on Python 3.11/3.14, the bundled runtime on Node 22/24, and the management UI with Qt 6.12. It also checks shell syntax, QML lint and marketplace runtime sizes. The full broker, animated-QR and simulated-BLE browser tests use the public `vaultys/wallet-auth` checkout at the exact revision in `dist/WALLET-AUTH-REVISION`, locked browser dependencies, and test Chromium. No repository secrets are required. These jobs do not install the plugin into a real Omarchy session or test physical BLE/webcam hardware.
 
 Requires Node.js 22.13 or newer and access to a compatible Vaultys `wallet-auth` checkout. In that checkout, install locked dependencies with `pnpm install --frozen-lockfile` and build `@vaultys/wallet-auth` with `pnpm --filter @vaultys/wallet-auth build`. The build records the dependency revision in `dist/WALLET-AUTH-REVISION`.
 
@@ -133,7 +141,9 @@ python3 test/patch-screens.test.py
 python3 test/ble-peripheral.test.py
 python3 -B test/gui.test.py
 python3 -B test/updater.test.py
+python3 -B test/release-install.test.py
 python3 -B test/plugin-lifecycle.test.py
+python3 -B test/stop-cleanup.test.py
 python3 -B test/diagnostics.test.py
 # Optional Qt UI tests (requires PySide6):
 python3 -B test/management.test.py

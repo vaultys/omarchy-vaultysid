@@ -51,6 +51,12 @@ BarWidget {
     Timer { interval: 1500; repeat: true; running: root.opened || root.updating; onTriggered: root.pollUpdate() }
     function act(action, args) {
         if (operation.running || updating) return
+        if ((action === "install" || action === "update") && !management.account.trustedInstaller) {
+            management.page = "activity"
+            management.message = "Install the trusted system installer first."
+            management.output = "Follow the one-time trusted bootstrap in the README:\nhttps://github.com/vaultys/omarchy-vaultysid#one-time-trusted-bootstrap-also-required-for-older-installations\n\nCheckout scripts are never elevated for installation."
+            return
+        }
         activeAction = action
         stderrText = ""
         receivedResult = false
@@ -62,7 +68,7 @@ BarWidget {
         operation.command = action === "update" || action === "remove-plugin"
             ? ["/usr/bin/python3", "-I", directory + "native/updater", "start", directory, action === "remove-plugin" ? "remove" : "update"]
             : action === "install"
-            ? ["pkexec", "/usr/bin/bash", directory + "native/gui-install"]
+            ? ["pkexec", "/usr/local/lib/vaultys-omarchy/release-install"]
             : ["pkexec", "/usr/local/lib/vaultys-omarchy/gui", action].concat(args)
         operation.running = true
     }
@@ -151,6 +157,8 @@ BarWidget {
         Management {
             id: management
             anchors.fill: parent
+            // KeyboardPanel paints the themed surface, including its alpha.
+            background: Item {}
             font.family: root.bar && root.bar.fontFamily ? root.bar.fontFamily : "monospace"
             foreground: Commons.Color.popups.text
             backgroundColor: Commons.Color.popups.background

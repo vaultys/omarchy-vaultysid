@@ -65,6 +65,9 @@ exec 9>"$config/install.lock"
 
 case ${1:-} in
     prepare)
+        # prepare may consume only a sealed, root-owned release downloaded by
+        # the trusted installer. It must not import code from a user checkout.
+        /usr/bin/python3 -I "$lib/release-install" --check-stage "$PWD"
         [[ $# == 2 || $# == 3 ]] || die "Usage: sudo ./install.sh prepare USER [DID_OR_FINGERPRINT]"
         for program in chromium curl node python3 qrencode setfacl systemctl useradd; do
             [[ -x /usr/bin/$program ]] || die "Missing $program. See README.md for dependencies."
@@ -91,7 +94,7 @@ case ${1:-} in
         for chunk in dist/chunks/*.mjs; do install -m 0644 "$chunk" "$lib/chunks/${chunk##*/}"; done
         install -m 0644 dist/broker.mjs "$lib/broker.mjs"
         install -m 0755 system/{pam-check,pam-config} "$lib/"
-        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,gui,plugin-lifecycle,ble-peripheral} "$lib/"
+        install -m 0755 native/{runner,configure,patch-screens,enroll-terminal,account-config,manage,diagnostics,gui,release-install,plugin-lifecycle,ble-peripheral} "$lib/"
         install -m 0755 install.sh "$lib/install.sh"
         install -D -m 0755 system/vaultys-omarchy /usr/local/bin/vaultys-omarchy
         install -D -m 0644 dist/AIRGAP-LICENSE "$lib/licenses/AIRGAP-LICENSE"

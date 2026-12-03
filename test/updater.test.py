@@ -100,6 +100,8 @@ class UpdaterTests(unittest.TestCase):
              patch.object(updater, 'command') as command:
             self.assertEqual(updater.worker(self.directory, self.state, os.dup(lock.fileno())), 0)
         self.assertEqual(command.call_args.args[0][-2:], ['--revision', 'b' * 40])
+        self.assertEqual(command.call_args.args[0][:2], ['pkexec', '/usr/local/lib/vaultys-omarchy/release-install'])
+        self.assertNotIn(str(self.directory), list(map(str, command.call_args.args[0])))
         self.assertEqual(updater.status(self.state)['state'], 'done')
         self.assertEqual(updater.status(self.state)['commit'], 'b' * 40)
         with tempfile.TemporaryFile() as lock, patch.object(updater, 'update_repository', side_effect=ValueError('fetch failed')), \

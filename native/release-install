@@ -1,0 +1,249 @@
+#!/usr/bin/python3 -I
+"""Root-owned installer. Trust GitHub's canonical default branch over system TLS,
+then check each staged file against that commit's Git blob before executing it.
+No code, URL, archive, environment or filesystem path is accepted from a client.
+"""
+import argparse
+import fcntl
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import pwd
+import re
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from urllib.parse import quote
+from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request
+
+REPOSITORY = 'vaultys/omarchy-vaultysid'
+API = 'https://api.github.com/repos/' + REPOSITORY
+BASE = Path('/var/lib/vaultys-omarchy-installer')
+LIBRARY = Path('/usr/local/lib/vaultys-omarchy')
+ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+MAX_DOWNLOAD = 32 * 1024 * 1024
+MAX_EXPANDED = 64 * 1024 * 1024
+REQUIRED = {'install.sh', 'manifest.json', 'dist/broker.mjs', 'dist/web/index.html', 'native/release-install'}
+
+
+def secure_path(path):
+    """Reject symlinks, non-root ownership and writable parents, including /tmp."""
+    path = Path(path).absolute()
+    for component in (path, *path.parents):
+        info = component.lstat()
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError(f'Expected a root-controlled path: {component}')
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise ValueError('Release downloads must not redirect to another source.')
+
+
+def downloader():
+    # Do not let caller proxy or CA environment variables select another trust
+    # source. Use the OS trust store, not anything supplied by the shell plugin.
+    for key in ('SSL_CERT_FILE', 'SSL_CERT_DIR'):
+        os.environ.pop(key, None)
+    return build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context()), NoRedirect())
+
+
+def download(opener, url, limit):
+    request = Request(url, headers={'User-Agent': 'VaultysID-root-installer', 'Accept': 'application/vnd.github+json'})
+    with opener.open(request, timeout=60) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('Release response exceeds its size limit.')
+    return data
+
+
+def sha(value):
+    if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{40}', value):
+        raise ValueError('Invalid upstream Git object ID.')
+    return value
+
+
+def selected(path):
+    return path in ('install.sh', 'manifest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md') or path.startswith(('dist/', 'native/', 'system/'))
+
+
+def release(opener, expected=None):
+    def api(path):
+        return json.loads(download(opener, API + path, 8 * 1024 * 1024))
+    metadata = api('')
+    if metadata.get('full_name', '').lower() != REPOSITORY or metadata.get('private') or metadata.get('disabled'):
+        raise ValueError('Canonical release repository is unavailable.')
+    branch = metadata['default_branch']
+    reference = api('/git/ref/heads/' + quote(branch, safe=''))
+    if reference.get('ref') != 'refs/heads/' + branch or reference.get('object', {}).get('type') != 'commit':
+        raise ValueError('Invalid canonical branch reference.')
+    commit = sha(reference['object']['sha'])
+    if expected is not None and commit != expected:
+        raise ValueError('The requested revision is not the canonical branch tip. Refresh the plugin and retry.')
+    commit_data = api('/git/commits/' + commit)
+    if commit_data.get('sha') != commit:
+        raise ValueError('Upstream commit mismatch.')
+    tree_id = sha(commit_data['tree']['sha'])
+    tree = api('/git/trees/' + tree_id + '?recursive=1')
+    if tree.get('sha') != tree_id or tree.get('truncated'):
+        raise ValueError('The complete authenticated release tree is required.')
+    entries = {}
+    for entry in tree['tree']:
+        path = entry['path']
+        if not selected(path) or entry['type'] == 'tree':
+            continue
+        if path in entries or entry['type'] != 'blob' or entry['mode'] not in ('100644', '100755'):
+            raise ValueError('Unsupported or duplicate release entry: ' + path)
+        sha(entry['sha'])
+        entries[path] = entry
+    if not REQUIRED.issubset(entries):
+        raise ValueError('Release lacks the authenticated installer/runtime.')
+    archive = download(opener, f'https://codeload.github.com/{REPOSITORY}/tar.gz/{commit}', MAX_DOWNLOAD)
+    return commit, tree_id, entries, archive
+
+
+def stage_archive(archive, entries, destination):
+    """Extract regular files manually; never honor tar ownership or links."""
+    seen, extracted, hashes = set(), set(), {}
+    total = 0
+    prefix = None
+    with gzip.GzipFile(fileobj=io.BytesIO(archive)) as compressed:
+        expanded = compressed.read(MAX_EXPANDED + 1)
+    if len(expanded) > MAX_EXPANDED:
+        raise ValueError('Expanded release exceeds size limit.')
+    with tarfile.open(fileobj=io.BytesIO(expanded), mode='r:') as tar:
+        for member in tar:
+            name = PurePosixPath(member.name)
+            if name.is_absolute() or '..' in name.parts or not name.parts or '\\' in member.name:
+                raise ValueError('Unsafe archive path.')
+            if not (member.isdir() or member.isfile()) or member.name in seen:
+                raise ValueError('Archive links, special files and duplicates are forbidden.')
+            seen.add(member.name)
+            prefix = prefix or name.parts[0]
+            if name.parts[0] != prefix:
+                raise ValueError('Archive has multiple roots.')
+            total += member.size
+            if total > MAX_EXPANDED:
+                raise ValueError('Expanded release exceeds size limit.')
+            if member.isdir():
+                continue
+            path = '/'.join(name.parts[1:])
+            if path not in entries:
+                continue
+            entry = entries[path]
+            if member.size != entry['size'] or member.size > MAX_EXPANDED:
+                raise ValueError('Release file size mismatch: ' + path)
+            with tar.extractfile(member) as file:
+                data = file.read(member.size + 1)
+            blob = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+            if len(data) != member.size or blob != entry['sha']:
+                raise ValueError('Release file authentication failed: ' + path)
+            target = destination / path
+            target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with target.open('xb') as file:
+                file.write(data)
+            target.chmod(0o700 if entry['mode'] == '100755' else 0o600)
+            extracted.add(path)
+            hashes[path] = hashlib.sha256(data).hexdigest()
+    if extracted != set(entries):
+        raise ValueError('Release archive omitted authenticated files.')
+    if json.loads((destination / 'manifest.json').read_text()).get('id') != 'vaultys.vaultysid':
+        raise ValueError('Unexpected plugin identity.')
+    return hashes
+
+
+def check_stage(directory):
+    directory = Path(directory).absolute()
+    if directory.parent != BASE or not directory.name.startswith('release-'):
+        raise ValueError('Installation requires the root-owned authenticated staging directory.')
+    secure_path(directory)
+    seal = directory / '.verified-release.json'
+    secure_path(seal)
+    data = json.loads(seal.read_text())
+    if data['repository'] != REPOSITORY:
+        raise ValueError('Unexpected staging repository.')
+    sha(data['commit'])
+    for name, digest in data['files'].items():
+        path = directory / name
+        secure_path(path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError('Authenticated stage was modified: ' + name)
+    return data
+
+
+def run(argv, cwd=None):
+    subprocess.run(argv, cwd=cwd, env=ENV, check=True, timeout=1200)
+
+
+def install(username, expected=None):
+    account = pwd.getpwnam(username)
+    if not re.fullmatch('[a-z_][a-z0-9_-]{0,31}', username) or account.pw_uid < 1000:
+        raise ValueError('Choose a regular desktop account.')
+    BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    secure_path(BASE)
+    with (BASE / 'lock').open('a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        print('Authenticating the canonical VaultysID release…', flush=True)
+        commit, tree, entries, archive = release(downloader(), expected)
+        with tempfile.TemporaryDirectory(prefix='release-', dir=BASE) as temporary:
+            directory = Path(temporary)
+            hashes = stage_archive(archive, entries, directory)
+            provenance = dict(repository=REPOSITORY, commit=commit, tree=tree, files=hashes)
+            (directory / '.verified-release.json').write_text(json.dumps(provenance))
+            check_stage(directory)
+            print('Authenticated release ' + commit + '. Installing system files…', flush=True)
+            run(['/usr/bin/pacman', '-S', '--needed', '--noconfirm', 'nodejs', 'chromium', 'curl', 'acl',
+                 'qrencode', 'python', 'bluez', 'bluez-utils', 'python-dbus-next', 'polkit'])
+            run(['/usr/bin/systemctl', 'enable', 'bluetooth.service'])
+            subprocess.run(['/usr/bin/systemctl', 'start', 'bluetooth.service'], env=ENV, check=False)
+            run(['/usr/bin/bash', str(directory / 'install.sh'), 'prepare', username], cwd=directory)
+            # Bind cleanup to plugin presence, never execute anything in it.
+            managed = Path(account.pw_dir) / '.config/omarchy/plugins/vaultys.vaultysid'
+            run([str(LIBRARY / 'plugin-lifecycle'), 'bind', username, str(managed)])
+            if managed.is_dir():
+                run(['/usr/bin/systemctl', 'enable', '--now', 'vaultys-omarchy-plugin-watch.timer'])
+            (LIBRARY / 'SOURCE_REVISION').write_text(commit + '\n')
+            (LIBRARY / 'VERIFIED_RELEASE.json').write_text(json.dumps(provenance, indent=2) + '\n')
+            (LIBRARY / 'SOURCE_REVISION').chmod(0o644)
+            (LIBRARY / 'VERIFIED_RELEASE.json').chmod(0o644)
+            print('Installed authenticated revision ' + commit, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--revision')
+    parser.add_argument('--user')
+    parser.add_argument('--check-stage')
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        raise ValueError('Administrator authorization is required.')
+    secure_path(Path(__file__))
+    os.umask(0o077)
+    if args.check_stage:
+        check_stage(args.check_stage)
+        return
+    if args.revision:
+        sha(args.revision)
+    if 'PKEXEC_UID' in os.environ:
+        caller = pwd.getpwuid(int(os.environ['PKEXEC_UID']))
+        if args.user and args.user != caller.pw_name:
+            raise ValueError('Install only for the authorizing desktop user.')
+        username = caller.pw_name
+    else:
+        username = args.user
+    if not username:
+        raise ValueError('Specify --user when installing from an administrator terminal.')
+    install(username, args.revision)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
+        sys.exit(str(error))

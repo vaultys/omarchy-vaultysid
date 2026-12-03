@@ -132,7 +132,7 @@ def worker(repository, directory, lock_fd, kind='update'):
             before, after = update_repository(repository)
             save(directory, state='running', stage='Authorize installation of the updated system files…',
                  previousCommit=before, commit=after)
-            command(['pkexec', '/usr/bin/bash', repository / 'native/gui-install', '--revision', after], timeout=1800)
+            command(['pkexec', '/usr/local/lib/vaultys-omarchy/release-install', '--revision', after], timeout=1800)
             save(directory, state='done', stage=f'Updated repository and system files to {after[:12]}.',
                  previousCommit=before, commit=after)
         except Exception as error:

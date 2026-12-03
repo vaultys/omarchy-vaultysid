@@ -17,10 +17,11 @@ finish() {
 trap finish EXIT
 username=${SUDO_USER:-$(id -un)}
 [[ $username != root && $(id -u "$username") -ge 1000 ]] || die "Run setup as the desktop user you want to enroll."
-[[ -f dist/broker.mjs && -f dist/web/index.html ]] || die "The runtime bundle is missing. Build it with ./build.sh first."
+installer=/usr/local/lib/vaultys-omarchy/release-install
+[[ -x $installer ]] || die "Install the trusted system installer first: follow the one-time bootstrap in README.md. Do not run checkout installers with sudo."
 
 if [[ -x /usr/local/lib/vaultys-omarchy/manage ]]; then
-    printf '%s\n' '1) Configure VaultysIDs, enrollment, and approval policy' '2) Install/update system files from this checkout'
+    printf '%s\n' '1) Configure VaultysIDs, enrollment, and approval policy' '2) Install/update authenticated upstream system files'
     read -r -p 'Choose [1]: ' answer
     case ${answer:-1} in
         1) sudo /usr/local/bin/vaultys-omarchy configure; exit 0 ;;
@@ -34,7 +35,5 @@ printf '%s\n' "VaultysID setup for $username" \
     'Your password remains available. Use configuration to enroll IDs and enable screens.'
 read -r -p 'Continue? [y/N] ' answer
 [[ $answer == y || $answer == Y ]] || exit 0
-sudo pacman -S --needed --noconfirm nodejs chromium curl acl qrencode python bluez bluez-utils python-dbus-next
-sudo systemctl enable --now bluetooth.service
-sudo ./install.sh prepare "$username"
+sudo "$installer" --user "$username"
 sudo /usr/local/bin/vaultys-omarchy configure
