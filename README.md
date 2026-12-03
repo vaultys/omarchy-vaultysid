@@ -30,21 +30,41 @@ Open **Allowed identities** to enroll and manage phones, **Required approvals** 
 
 ### One-time trusted bootstrap (also required for older installations)
 
-Review `native/release-install` on the canonical GitHub repository before installing it. Run the following in a terminal on Omarchy. These commands obtain the initial helper over HTTPS directly into a root-controlled location; they do not elevate any file from your checkout. The trust anchor is the canonical Vaultys GitHub repository and the operating system's TLS trust store, not a local Git revision or a caller-provided digest.
+Review the [exact bootstrap helper at commit `35cfdea260efb7fab5d0fea2ae316419b35cab47`](https://github.com/vaultys/omarchy-vaultysid/blob/35cfdea260efb7fab5d0fea2ae316419b35cab47/native/release-install). Its SHA-256 is `07f2e2a2a228903183846af3b5126603463c83429ee1dcffee305ffc339d0f7f`. Obtain this pin from the reviewed source or a trusted release announcement, not from a mutable local checkout.
+
+Run the complete block below in an Omarchy terminal. The subshell stops on a failed transfer or checksum, uses a fresh root-owned temporary directory, and replaces the installed helper only after verification. An existing helper is left untouched if download or verification fails.
 
 ```bash
-sudo /usr/bin/install -d -o root -g root -m 0755 /usr/local/lib/vaultys-omarchy
-sudo /usr/bin/curl --disable --noproxy '*' --cacert /etc/ssl/cert.pem \
-  --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location \
-  https://raw.githubusercontent.com/vaultys/omarchy-vaultysid/main/native/release-install \
-  --output /usr/local/lib/vaultys-omarchy/release-install.new
-sudo /usr/bin/chown root:root /usr/local/lib/vaultys-omarchy/release-install.new
-sudo /usr/bin/chmod 0755 /usr/local/lib/vaultys-omarchy/release-install.new
-sudo /usr/bin/mv /usr/local/lib/vaultys-omarchy/release-install.new /usr/local/lib/vaultys-omarchy/release-install
-sudo /usr/local/lib/vaultys-omarchy/release-install --user "$(id -un)"
+(
+  set -euo pipefail
+  readonly bootstrap_revision='35cfdea260efb7fab5d0fea2ae316419b35cab47'
+  readonly bootstrap_sha256='07f2e2a2a228903183846af3b5126603463c83429ee1dcffee305ffc339d0f7f'
+
+  sudo /usr/bin/install -d -o root -g root -m 0755 /usr/local/lib/vaultys-omarchy
+  bootstrap_root_dir=$(sudo /usr/bin/mktemp -d /usr/local/lib/vaultys-omarchy/.bootstrap.XXXXXXXX)
+  readonly bootstrap_root_dir
+  cleanup_bootstrap() {
+    sudo /usr/bin/rm -- "$bootstrap_root_dir/release-install" 2>/dev/null || true
+    sudo /usr/bin/rmdir -- "$bootstrap_root_dir"
+  }
+  trap cleanup_bootstrap EXIT
+
+  sudo /usr/bin/curl --disable --noproxy '*' --cacert /etc/ssl/cert.pem \
+    --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location \
+    "https://raw.githubusercontent.com/vaultys/omarchy-vaultysid/${bootstrap_revision}/native/release-install" \
+    --output "$bootstrap_root_dir/release-install"
+  printf '%s  %s\n' "$bootstrap_sha256" "$bootstrap_root_dir/release-install" | \
+    sudo /usr/bin/sha256sum --check --strict -
+  sudo /usr/bin/chown root:root "$bootstrap_root_dir/release-install"
+  sudo /usr/bin/chmod 0755 "$bootstrap_root_dir/release-install"
+  sudo /usr/bin/mv -T -- "$bootstrap_root_dir/release-install" /usr/local/lib/vaultys-omarchy/release-install
+  sudo /usr/local/lib/vaultys-omarchy/release-install --user "$(id -un)"
+)
 ```
 
-The corrected installer must be published upstream before using this bootstrap. Do not use `sudo ./install.sh prepare`, elevate `native/gui-install`, or copy a checkout's helper into the root-owned location as a substitute. Installation refuses stages that are not protected and authenticated. If the helper is missing, the popup displays bootstrap instructions and fails closed.
+This pins and verifies the initial helper. Its reviewed behavior still trusts subsequent canonical default-branch releases, authenticated independently over system TLS and Git blob hashes. It does not silently pin all future application updates to the bootstrap commit.
+
+Do not use `sudo ./install.sh prepare`, elevate checkout helpers, or copy a checkout's helper into the root-owned location as a substitute. Installation refuses stages that are not protected and authenticated. If the helper is missing, the popup displays bootstrap instructions and fails closed.
 
 The helper resolves the canonical repository's default-branch tip independently, downloads its Git tree over system-authenticated HTTPS, and checks every installation file's Git blob hash against that tree. It rejects unexpected revisions, redirects, symlinks, archive traversal, missing files, duplicate entries and hash mismatches before running package management or installer code. Downloads and extraction live under `/var/lib/vaultys-omarchy-installer` with root-only access. A requested revision is only a consistency check; it cannot select a fork, local changes or an arbitrary upstream object. `SOURCE_REVISION` and `VERIFIED_RELEASE.json` record the content that was actually installed.
 
