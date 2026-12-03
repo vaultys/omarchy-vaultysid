@@ -15,7 +15,38 @@ Item {
     signal selectVaultys()
     signal selectPassword()
     signal pointerMoved()
+    // Emitted every few seconds while the QR is shown so the host screen can
+    // hold off display blanking (the stock lock blanks 5 s after the last wake,
+    // too short to scan). Bounded by keepAwakeMs after the last activity.
+    signal keepAwake()
     signal approved(string username, string response)
+
+    property int keepAwakeMs: 120000
+    property bool emittingKeepAwake: false
+
+    // Restart the keep-awake window on user activity; ignores the wake our own
+    // keepAwake() triggers so the window cannot extend itself forever.
+    function extendAwake() {
+        if (emittingKeepAwake || !showVaultys) return
+        keepAwakeWindow.restart()
+    }
+
+    onShowVaultysChanged: showVaultys ? keepAwakeWindow.restart() : keepAwakeWindow.stop()
+    Component.onCompleted: if (showVaultys) keepAwakeWindow.restart()
+    onPointerMoved: extendAwake()
+
+    Timer { id: keepAwakeWindow; interval: root.keepAwakeMs }
+
+    Timer {
+        interval: 4000
+        repeat: true
+        running: keepAwakeWindow.running && root.showVaultys
+        onTriggered: {
+            root.emittingKeepAwake = true
+            root.keepAwake()
+            root.emittingKeepAwake = false
+        }
+    }
 
     function switchPanel() {
         if (showVaultys) selectPassword()

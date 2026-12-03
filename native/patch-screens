@@ -20,6 +20,7 @@ LOCK_LOADER = '''    // VAULTYSID BEGIN
     property bool vaultysPanelVisible: true
 
     Loader {
+        id: vaultysLoader
         anchors.fill: parent
         z: 10
         source: "file:///usr/local/lib/vaultys-omarchy/unlock/VaultysGreeterPanel.qml"
@@ -43,6 +44,7 @@ LOCK_LOADER = '''    // VAULTYSID BEGIN
                 root.forcePasswordFocus()
             })
             item.pointerMoved.connect(() => root.wakeRequested())
+            item.keepAwake.connect(() => root.wakeRequested())
             item.approved.connect(function(username, response) {
                 if (root.vaultysPanelVisible && root.inputEnabled && !root.authenticatingPassword)
                     root.submitPassword(response)
@@ -52,6 +54,10 @@ LOCK_LOADER = '''    // VAULTYSID BEGIN
 
     Connections {
         target: root
+        // Any wake (key press, click) restarts the panel's keep-awake window.
+        function onWakeRequested() {
+            if (vaultysLoader.item) vaultysLoader.item.extendAwake()
+        }
         function onFailureMessageChanged() {
             if (root.failureMessage.length > 0) {
                 root.vaultysPanelVisible = false
