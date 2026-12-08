@@ -7,25 +7,24 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 var import_node = require_node();
-const SERVICE = "luks-boot";
+const SERVICE = "prf";
 const DOMAIN = "vaultys-omarchy-luks-v1";
 const DID = /^did:vaultys:[0-9a-f]{40}$/;
 const LUKS_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const KEY = /^[0-9a-f]{64}$/;
 const didOf = (identity) => import_node.VaultysId.fromId(identity.id).toVersion(1).did;
+const pilotAppId = (machine, volume) => `Omarchy LUKS pilot/${didOf(machine)}/${volume}`;
 function makeBootInvitation(machine, volume, key) {
 	if (!LUKS_UUID.test(volume) || !KEY.test(key)) throw new Error("Invalid LUKS invitation");
 	const url = new URL("vaultys://ble");
 	url.search = new URLSearchParams({
 		key,
 		protocol: "p2p",
-		service: "prf",
-		purpose: SERVICE,
-		appid: "Omarchy disk unlock | updated WalletID required",
+		service: SERVICE,
+		appid: pilotAppId(machine, volume),
 		v: "1",
 		id: machine.toVersion(1).id.toString("base64"),
-		name: "Omarchy disk unlock",
-		volume
+		name: "Omarchy LUKS pilot"
 	});
 	return url.href;
 }
@@ -34,22 +33,17 @@ async function requestBootPrf(channel, machine, walletDid, volume) {
 	const handshake = new import_node.Challenger(machine, 3e5);
 	const hello = await channel.receive();
 	const offer = import_node.Challenger.deserializeCertificate(hello);
-	if (offer.protocol === "p2p" && offer.service === "prf") throw new Error("This WalletID build does not support LUKS unlock. Install the patched native wallet and scan a fresh QR.");
 	if (offer.protocol !== "p2p" || offer.service !== SERVICE || offer.version !== 1 || !offer.pk1 || didOf(import_node.VaultysId.fromId(offer.pk1)) !== walletDid) throw new Error("Unexpected boot wallet");
-	const attempt = randomBytes(32).toString("hex");
-	await handshake.update(hello, {
-		volume,
-		attempt
-	});
+	await handshake.update(hello, {});
 	await channel.send(handshake.getCertificate());
 	await handshake.update(await channel.receive());
 	if (!handshake.isComplete()) throw new Error("Incomplete boot approval");
 	const wallet = handshake.getContactId();
 	if (didOf(wallet) !== walletDid) throw new Error("Unexpected boot wallet");
-	const sealed = await channel.receive();
-	const payload = JSON.parse(await machine.decrypt(sealed.toString("utf8"), wallet.id));
-	if (payload?.volume !== volume || payload.attempt !== attempt || !KEY.test(payload.prf)) throw new Error("Invalid boot approval");
-	return Buffer.from(payload.prf, "hex");
+	await channel.send(Buffer.from(pilotAppId(machine, volume), "utf8"));
+	const prf = await channel.receive();
+	if (prf.length !== 32) throw new Error("WalletID did not return a PRF key");
+	return prf;
 }
 function useWrappingKey(prf, volume, fn) {
 	if (prf.length !== 32 || !LUKS_UUID.test(volume)) throw new Error("Invalid key derivation context");

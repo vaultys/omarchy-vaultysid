@@ -131,22 +131,15 @@ Bluetooth requires a powered adapter supporting BLE peripheral advertising insid
 
 ### Experimental LUKS unlock pilot
 
-The pilot runs on an already unlocked Omarchy system. It creates a disposable 32 MiB LUKS2 image, asks for two BLE approvals, and verifies both the new VaultysID keyslot and the original recovery key. It uses the installed plugin's BLE helper and the system `cryptsetup`, `qrencode`, and BlueZ. A native WalletID build with the [integration patch](wallet/WalletID-luks-boot.patch) and [protocol helper](wallet/luks-boot.ts) is required. From this checkout, apply the patch to an adjacent WalletID checkout and copy the handler before building the native app.
+The pilot runs on an already unlocked Omarchy system. It creates a disposable 32 MiB LUKS2 image, asks for two BLE approvals, and verifies both the new VaultysID keyslot and the original recovery key. It uses the installed plugin's BLE helper, the system `cryptsetup`, `qrencode`, and BlueZ, and the ordinary PRF approval screen in the native VaultysID app.
 
-```bash
-git -C ../WalletID apply "$PWD/wallet/WalletID-luks-boot.patch"
-cp wallet/luks-boot.ts ../WalletID/src/lib/services/luksBoot.ts
-```
-
-For a private iPhone build, change `webDir` to `dist` and remove `server.url` in WalletID's `capacitor.config.ts`. Run `pnpm build`, `pnpm exec cap sync ios`, and `pnpm exec cap open ios` from WalletID. In Xcode, use a test bundle ID and run on a physical iPhone. Use a disposable software identity and scan from inside the app. A normal iOS build with `server.url` still loads the hosted wallet. The test build shows **Disk unlock request**. An older wallet shows the generic app unlock screen with an upgrade message, and the pilot rejects that request before sending a machine proof.
-
-Run the pilot with the full fingerprint (DID) of the WalletID profile to approve with.
+Run the pilot with the full fingerprint (DID) of the WalletID profile to approve with and scan both QR codes from inside the app.
 
 ```bash
 sudo /usr/bin/node dist/luks-pilot.mjs 'did:vaultys:<40 lowercase hex digits>'
 ```
 
-The phone derives a PRF scoped to the verified machine DID and the volume UUID. It signcrypts the PRF to the machine and includes a signed challenge unique to that approval. The machine uses the PRF to unwrap a random keyslot credential and pipes it to `cryptsetup`. The pilot keeps its machine identity in memory and removes the test image when it exits.
+The phone derives a PRF from an app ID scoped to the machine DID and the disposable volume UUID. The machine uses the PRF to unwrap a random keyslot credential and pipes it to `cryptsetup`. The pilot keeps its machine identity in memory and removes the test image when it exits. The ordinary PRF response is protected by the BLE channel key carried in the QR, so this path is limited to the disposable image.
 
 Boot deployment requires a platform-specific way to make the machine identity available only to a trusted initramfs. An identity copied into the boot image can be extracted and used to impersonate the machine to the wallet. The installer does not enroll a root volume or install an initramfs hook. An early-boot integration also needs to verify that the Bluetooth adapter can advertise with its driver and firmware before root unlock, and exercise the stock passphrase path when the BLE exchange is cancelled or times out.
 

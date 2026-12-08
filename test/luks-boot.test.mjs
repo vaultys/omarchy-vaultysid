@@ -24,11 +24,11 @@ function inbox() {
   };
 }
 
-function channels(onWalletMessage = message => message) {
+function channels() {
   const boot = inbox();
   const wallet = inbox();
   return [{ receive: boot.receive, send: wallet.push },
-    { receive: wallet.receive, send: message => boot.push(onWalletMessage(message)) }];
+    { receive: wallet.receive, send: message => boot.push(Buffer.from(message)) }];
 }
 
 async function setup(t) {
@@ -39,84 +39,65 @@ async function setup(t) {
     copyFile(new URL("../luks-boot.mjs", import.meta.url), join(folder, "luks-boot.mjs")),
     copyFile(new URL("../luks-pilot.mjs", import.meta.url), join(folder, "luks-pilot.mjs")),
     copyFile(new URL("../ble-transport.mjs", import.meta.url), join(folder, "ble-transport.mjs")),
-    copyFile(new URL("../wallet/luks-boot.ts", import.meta.url), join(folder, "wallet.mts")),
   ]);
-  return { ...(await import(join(folder, "luks-boot.mjs"))), ...(await import(join(folder, "wallet.mts"))),
+  return { ...(await import(join(folder, "luks-boot.mjs"))),
     ...(await import(join(folder, "luks-pilot.mjs"))),
     ...(await import(join(folder, "node_modules/@vaultys/id/dist/node/index.js"))) };
 }
 
 const options = { skip: !checkout, timeout: 5000 };
 
-test("a second BLE approval recovers the slot key and an observer cannot decrypt the PRF", options, async t => {
+function existingApproval(api, channel, user, machine, appId) {
+  const manager = new api.IdManager(user, api.MemoryStorage());
+  manager.setProtocolVersion(1);
+  return manager.acceptPRF(channel, (contact, requestedAppId) =>
+    contact.toVersion(1).did === machine.toVersion(1).did && requestedAppId === appId);
+}
+
+async function runPrf(api, machine, user, uuid, changeAppId = appId => appId) {
+  const link = new URL(api.makeBootInvitation(machine, uuid, "01".repeat(32)));
+  const [boot, wallet] = channels();
+  const [prf] = await Promise.all([api.requestBootPrf(boot, machine, user.toVersion(1).did, uuid),
+    existingApproval(api, wallet, user, machine, changeAppId(link.searchParams.get("appid")))]);
+  return prf;
+}
+
+test("the ordinary WalletID PRF flow recovers the slot key on a second approval", options, async t => {
   const api = await setup(t);
   const machine = await api.VaultysId.generateMachine("ed25519");
   const user = await api.VaultysId.generatePerson("ed25519");
-  const observer = await api.VaultysId.generateMachine("ed25519");
-  const run = async () => {
-    let prfFrame;
-    const [boot, wallet] = channels(message => { prfFrame = message; return message; });
-    const [prf] = await Promise.all([api.requestBootPrf(boot, machine, user.toVersion(1).did, volume),
-      api.approveLuksBoot({ vaultysId: user }, wallet, machine.toVersion(1).did, volume)]);
-    await assert.rejects(() => observer.decrypt(prfFrame.toString("utf8"), user.id));
-    return [prf, Buffer.from(prfFrame)];
-  };
   const key = Buffer.alloc(32, 0x45);
-  const [prf, firstResponse] = await run();
+  const prf = await runPrf(api, machine, user, volume);
   const envelope = api.wrapSlotKey(prf, volume, key);
-  const [fresh, secondResponse] = await run();
+  const fresh = await runPrf(api, machine, user, volume);
   assert.deepEqual(prf, fresh);
-  assert.notDeepEqual(firstResponse, secondResponse);
+  assert.notDeepEqual(prf, await runPrf(api, machine, user, otherVolume));
   assert.deepEqual(api.unwrapSlotKey(fresh, volume, envelope), key);
   assert.throws(() => api.unwrapSlotKey(fresh, otherVolume, envelope));
   assert.throws(() => api.unwrapSlotKey(fresh, volume, envelope.slice(0, -2) + (envelope.endsWith("00") ? "01" : "00")));
   const link = new URL(api.makeBootInvitation(machine, volume, "01".repeat(32)));
   assert.equal(link.hostname, "ble");
   assert.equal(link.searchParams.get("service"), "prf");
-  assert.equal(link.searchParams.get("purpose"), "luks-boot");
-  assert.match(link.searchParams.get("appid"), /\|/);
+  assert.equal(link.searchParams.has("purpose"), false);
+  assert.match(link.searchParams.get("appid"), /Omarchy LUKS pilot/);
 });
 
-test("an older wallet gets an upgrade error before the machine signs anything", options, async t => {
+test("the pilot rejects a wallet refusal instead of using it as a key", options, async t => {
   const api = await setup(t);
   const machine = await api.VaultysId.generateMachine("ed25519");
   const user = await api.VaultysId.generatePerson("ed25519");
-  const legacy = new api.Challenger(user, 300_000);
-  legacy.createChallenge("p2p", "prf", 1, {});
-  const boot = { receive: async () => legacy.getCertificate(), send: () => assert.fail("Legacy wallet received a proof") };
-  await assert.rejects(api.requestBootPrf(boot, machine, user.toVersion(1).did, volume), /does not support LUKS unlock/);
+  await assert.rejects(runPrf(api, machine, user, volume, id => `${id}-wrong`), /did not return a PRF key/);
 });
 
-test("a previously encrypted PRF response fails the fresh boot challenge", options, async t => {
-  const api = await setup(t);
-  const machine = await api.VaultysId.generateMachine("ed25519");
-  const user = await api.VaultysId.generatePerson("ed25519");
-  const run = filter => {
-    const [boot, wallet] = channels(filter);
-    return Promise.all([api.requestBootPrf(boot, machine, user.toVersion(1).did, volume),
-      api.approveLuksBoot({ vaultysId: user }, wallet, machine.toVersion(1).did, volume)]);
-  };
-  let captured;
-  await run(message => { captured = message; return message; });
-  let count = 0;
-  await assert.rejects(run(message => ++count === 3 ? captured : message), /Invalid boot approval/);
-});
-
-test("device and wallet pins are checked before accepting an approval", options, async t => {
+test("an unexpected wallet receives no machine proof", options, async t => {
   const api = await setup(t);
   const machine = await api.VaultysId.generateMachine("ed25519");
   const user = await api.VaultysId.generatePerson("ed25519");
   const impostor = await api.VaultysId.generatePerson("ed25519");
   const challenge = new api.Challenger(impostor, 300_000);
-  challenge.createChallenge("p2p", "luks-boot", 1, {});
+  challenge.createChallenge("p2p", "prf", 1, {});
   const refusing = { receive: async () => challenge.getCertificate(), send: () => assert.fail("Wrong wallet received a proof") };
   await assert.rejects(api.requestBootPrf(refusing, machine, user.toVersion(1).did, volume), /Unexpected boot wallet/);
-  const wallet = { receive: async () => {
-    const pc = new api.Challenger(machine, 300_000);
-    await pc.update(wallet.hello, { volume, attempt: "00".repeat(32) });
-    return pc.getCertificate();
-  }, send: async hello => { wallet.hello = hello; } };
-  await assert.rejects(api.approveLuksBoot({ vaultysId: user }, wallet, impostor.toVersion(1).did, volume), /Unexpected boot machine/);
 });
 
 const cryptsetup = process.env.VAULTYS_TEST_CRYPTSETUP;
@@ -125,10 +106,5 @@ test("the wallet-derived slot and recovery key both authenticate to LUKS2",
     const api = await setup(t);
     const machine = await api.VaultysId.generateMachine("ed25519");
     const user = await api.VaultysId.generatePerson("ed25519");
-    await api.testDisposableLuks(async uuid => {
-      const [boot, wallet] = channels();
-      const [prf] = await Promise.all([api.requestBootPrf(boot, machine, user.toVersion(1).did, uuid),
-        api.approveLuksBoot({ vaultysId: user }, wallet, machine.toVersion(1).did, uuid)]);
-      return prf;
-    }, cryptsetup);
+    await api.testDisposableLuks(uuid => runPrf(api, machine, user, uuid), cryptsetup);
   });
