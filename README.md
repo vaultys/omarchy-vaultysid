@@ -127,6 +127,27 @@ After the challenge is sent, **Waiting for signed reply** means the computer nee
 
 Bluetooth requires a powered adapter supporting BLE peripheral advertising inside Omarchy. Setup installs `bluez`, `bluez-utils`, and `python-dbus-next` and enables the Bluetooth service. Turn Bluetooth on before locking the computer. In a VM, the adapter must be visible to the guest, typically through USB passthrough; the Mac's host radio alone is insufficient. Check guest adapter visibility with `bluetoothctl list` and `bluetoothctl show`. If BLE is unavailable or disconnected, choose PeerJS or offline QR instead.
 
+**iOS pairing prompt during BLE approval.** VaultysID BLE approval works without Bluetooth pairing. If iOS shows a system pairing dialog, dismiss it and continue the VaultysID approval. If the dialog keeps returning, set `ReverseServiceDiscovery = false` under `[General]` in `/etc/bluetooth/main.conf`, then run `sudo systemctl restart bluetooth.service` and scan a fresh BLE QR. This setting applies to the whole BlueZ daemon and can affect workflows that depend on reverse service discovery. Restarting BlueZ briefly disconnects active Bluetooth devices. Stock BlueZ has no per-advertisement setting for reverse discovery. To undo the workaround, restore the previous setting and restart `bluetooth.service` again.
+
+### Experimental LUKS unlock pilot
+
+The pilot runs on an already unlocked Omarchy system. It creates a disposable 32 MiB LUKS2 image, asks for two BLE approvals, and verifies both the new VaultysID keyslot and the original recovery key. It uses the installed plugin's BLE helper and the system `cryptsetup`, `qrencode`, and BlueZ. A native WalletID build with the [integration patch](wallet/WalletID-luks-boot.patch) and [protocol helper](wallet/luks-boot.ts) is required. From this checkout, apply the patch to an adjacent WalletID checkout and copy the handler before building the native app.
+
+```bash
+git -C ../WalletID apply "$PWD/wallet/WalletID-luks-boot.patch"
+cp wallet/luks-boot.ts ../WalletID/src/lib/services/luksBoot.ts
+```
+
+Run the pilot with the full fingerprint (DID) of the WalletID profile to approve with.
+
+```bash
+sudo /usr/bin/node dist/luks-pilot.mjs 'did:vaultys:<40 lowercase hex digits>'
+```
+
+The phone derives a PRF scoped to the verified machine DID and the volume UUID. It signcrypts the PRF to the machine and includes a signed challenge unique to that approval. The machine uses the PRF to unwrap a random keyslot credential and pipes it to `cryptsetup`. The pilot keeps its machine identity in memory and removes the test image when it exits.
+
+Boot deployment requires a platform-specific way to make the machine identity available only to a trusted initramfs. An identity copied into the boot image can be extracted and used to impersonate the machine to the wallet. The installer does not enroll a root volume or install an initramfs hook. An early-boot integration also needs to verify that the Bluetooth adapter can advertise with its driver and firmware before root unlock, and exercise the stock passphrase path when the BLE exchange is cancelled or times out.
+
 For a report from a text console, run `sudo vaultys-omarchy diagnostics export`. It prints the path of a private `.txt` file in `/var/tmp`, readable by the user who invoked sudo. Attach that file to your issue. The report includes package and service status, screen patch presence, graphics and Bluetooth information, and bounded current/previous-boot logs. Missing tools or journals are noted without stopping collection. Account keys and machine identity files are never collected; the policy summary includes only identity counts and the approval threshold. Common credentials, DIDs, local usernames, hostname, IPv4 and Bluetooth addresses are filtered from logs. Review the report before sharing. Previous-boot logs require a persistent system journal. The other console commands are `diagnostics status`, `diagnostics logs`, `diagnostics previous`, and `diagnostics live`.
 
 The Linux helper uses BlueZ's GATT/advertising APIs under the broker service account. It keeps BlueZ running alongside ordinary Bluetooth devices and does not grant raw-radio capabilities to Node. It registers a fresh service UUID derived from the QR session key, with encrypted `MORE`/`LAST` packets and the RX/TX characteristics used by WalletID's native BLE channel. It targets `vaultys://ble`, rather than the older `vaultys://bluetooth` Nordic UART demo protocol. The protocol reference is WalletID revision `3ab47e9501bf8800b9b2f1197d78c2e8adaef0eb`, particularly `src/lib/channels/proximity/{bleLink,proximityChannel}.ts` and the Android/iOS `BleTransport` implementations. Cancellation, expiry, or completion unregisters the temporary service; a valid signature is always required before PAM approval.

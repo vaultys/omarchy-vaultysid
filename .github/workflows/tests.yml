@@ -134,10 +134,15 @@ jobs:
         run: npm ci --prefix test/browser-deps --ignore-scripts --no-audit --no-fund
       - name: Install test Chromium and its system libraries
         run: test/browser-deps/node_modules/.bin/playwright-core install --with-deps chromium
+      - name: Install cryptsetup for disposable LUKS2 tests
+        run: |
+          sudo apt-get install -y --no-install-recommends cryptsetup-bin
+          echo "VAULTYS_TEST_CRYPTSETUP=$(command -v cryptsetup)" >> "$GITHUB_ENV"
       - name: Test the committed runtime, optical exchange and simulated BLE
         run: >-
           node --test
           test/broker.test.mjs
           test/ble-transport.test.mjs
+          test/luks-boot.test.mjs
           test/native-airgap.test.mjs
           test/native-ble.test.mjs

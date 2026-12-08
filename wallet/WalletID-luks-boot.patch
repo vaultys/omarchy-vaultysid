@@ -1,0 +1,55 @@
+diff --git a/src/pages/connect/ConnectPage.tsx b/src/pages/connect/ConnectPage.tsx
+--- a/src/pages/connect/ConnectPage.tsx
++++ b/src/pages/connect/ConnectPage.tsx
+@@ -78,6 +78,8 @@
+       } else return <ConnectApp vaultysURL={vaultysURL} />;
+     } else if (vaultysURL.searchParams.get("service") === "file_encryption") {
+       return <ConnectFileEncryption vaultysURL={vaultysURL} />;
++    } else if (vaultysURL.hostname === "ble" && vaultysURL.searchParams.get("service") === "luks-boot") {
++      return <ConnectPRF vaultysURL={vaultysURL} appid="Omarchy disk" bootVolume={vaultysURL.searchParams.get("volume") ?? ""} />;
+     } else if (vaultysURL.searchParams.get("service") === "prf") {
+       const appid = vaultysURL.searchParams.get("appid") || "";
+       return <ConnectPRF vaultysURL={vaultysURL} appid={appid} />;
+diff --git a/src/components/Common/Protocols/ConnectPRF.tsx b/src/components/Common/Protocols/ConnectPRF.tsx
+--- a/src/components/Common/Protocols/ConnectPRF.tsx
++++ b/src/components/Common/Protocols/ConnectPRF.tsx
+@@ -6,7 +6,9 @@
+ import { Trans } from "@lingui/react/macro";
+ import { acceptPRFFrom } from "@/lib/services/strictHandshake";
+
+-export default function ConnectPRF({ vaultysURL, appid }: { vaultysURL: URL; appid: string }) {
++import { approveLuksBoot } from "@/lib/services/luksBoot";
++
++export default function ConnectPRF({ vaultysURL, appid, bootVolume }: { vaultysURL: URL; appid: string; bootVolume?: string }) {
+   const { showProfiles, profiles, selectedProfile, setSelectedProfile, pin, connect, cancel, ConfirmPageWrapper, did, site, siteVerified, siteKeyChanged, airgap, linkName, isConnecting } = useConnectBase({
+     vaultysURL,
+     requiresConfirmation: true,
+@@ -14,7 +16,9 @@
+       try {
+         profile.setProtocolVersion(version);
+         // signs only for the app whose identity was checked (did), and derives a key for this app id only
+-        const contact = await acceptPRFFrom(profile, channel, did, (app_id) => app_id === appid);
++        const contact = bootVolume === undefined
++          ? await acceptPRFFrom(profile, channel, did, (app_id) => app_id === appid)
++          : await approveLuksBoot(profile, channel, did, bootVolume);
+         if (!contact) throw new Error("App unlock refused");
+
+         return {
+@@ -44,7 +48,7 @@
+
+   return (
+     <ConnectBase
+-      title={t`App unlock request`}
++      title={bootVolume === undefined ? t`App unlock request` : t`Disk unlock request`}
+       profiles={profiles}
+       selectedProfile={selectedProfile}
+       onSelectProfile={setSelectedProfile}
+@@ -60,7 +64,7 @@
+       verified={siteVerified}
+       keyChanged={siteKeyChanged}
+       icon={<FileLock className="h-8 w-8" aria-hidden="true" />}
+-      question={<Trans>Unlock {appid}?</Trans>}
++      question={bootVolume === undefined ? <Trans>Unlock {appid}?</Trans> : <Trans>Unlock Omarchy disk {bootVolume}?</Trans>}
+       shares={[<Trans key="key">A key to unlock {appid}, derived from your ID</Trans>]}
+       swipeLabel={t`Confirm`}
+     />

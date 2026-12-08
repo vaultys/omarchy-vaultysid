@@ -11,7 +11,7 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 ln -s "$checkout/examples/direct/node_modules" "$temp/node_modules"
 cp -R web "$temp/web"
-cp broker.mjs ble-transport.mjs "$temp"
+cp broker.mjs ble-transport.mjs luks-boot.mjs luks-pilot.mjs "$temp"
 cat > "$temp/build.mjs" <<'BUILD'
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -48,10 +48,10 @@ await build({
   },
 });
 const server = await rolldown({
-  input: "./broker.mjs", platform: "node",
+  input: ["./broker.mjs", "./luks-pilot.mjs"], platform: "node",
   experimental: { attachDebugInfo: "none" },
 });
-await server.write({ dir: output, entryFileNames: "broker.mjs", chunkFileNames: "chunks/[name]-[hash].mjs", format: "esm", codeSplitting, comments: { legal: true } });
+await server.write({ dir: output, entryFileNames: "[name].mjs", chunkFileNames: "chunks/[name]-[hash].mjs", format: "esm", codeSplitting, comments: { legal: true } });
 await server.close();
 BUILD
 output=$temp/dist
