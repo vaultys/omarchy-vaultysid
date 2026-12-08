@@ -72,7 +72,19 @@ test("a second BLE approval recovers the slot key and an observer cannot decrypt
   assert.throws(() => api.unwrapSlotKey(fresh, volume, envelope.slice(0, -2) + (envelope.endsWith("00") ? "01" : "00")));
   const link = new URL(api.makeBootInvitation(machine, volume, "01".repeat(32)));
   assert.equal(link.hostname, "ble");
-  assert.equal(link.searchParams.get("service"), "luks-boot");
+  assert.equal(link.searchParams.get("service"), "prf");
+  assert.equal(link.searchParams.get("purpose"), "luks-boot");
+  assert.match(link.searchParams.get("appid"), /\|/);
+});
+
+test("an older wallet gets an upgrade error before the machine signs anything", options, async t => {
+  const api = await setup(t);
+  const machine = await api.VaultysId.generateMachine("ed25519");
+  const user = await api.VaultysId.generatePerson("ed25519");
+  const legacy = new api.Challenger(user, 300_000);
+  legacy.createChallenge("p2p", "prf", 1, {});
+  const boot = { receive: async () => legacy.getCertificate(), send: () => assert.fail("Legacy wallet received a proof") };
+  await assert.rejects(api.requestBootPrf(boot, machine, user.toVersion(1).did, volume), /does not support LUKS unlock/);
 });
 
 test("a previously encrypted PRF response fails the fresh boot challenge", options, async t => {

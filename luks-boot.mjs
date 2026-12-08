@@ -11,7 +11,10 @@ const didOf = identity => VaultysId.fromId(identity.id).toVersion(1).did;
 export function makeBootInvitation(machine, volume, key) {
   if (!LUKS_UUID.test(volume) || !KEY.test(key)) throw new Error("Invalid LUKS invitation");
   const url = new URL("vaultys://ble");
-  url.search = new URLSearchParams({ key, protocol: "p2p", service: SERVICE, v: "1",
+  // Older wallets can display a PRF invitation but cannot authorize this request.
+  // The legacy PRF handler rejects app IDs containing a vertical bar.
+  url.search = new URLSearchParams({ key, protocol: "p2p", service: "prf", purpose: SERVICE,
+    appid: "Omarchy disk unlock | updated WalletID required", v: "1",
     id: machine.toVersion(1).id.toString("base64"), name: "Omarchy disk unlock", volume });
   return url.href;
 }
@@ -21,6 +24,9 @@ export async function requestBootPrf(channel, machine, walletDid, volume) {
   const handshake = new Challenger(machine, 300_000);
   const hello = await channel.receive();
   const offer = Challenger.deserializeCertificate(hello);
+  if (offer.protocol === "p2p" && offer.service === "prf") {
+    throw new Error("This WalletID build does not support LUKS unlock. Install the patched native wallet and scan a fresh QR.");
+  }
   if (offer.protocol !== "p2p" || offer.service !== SERVICE || offer.version !== 1 ||
       !offer.pk1 || didOf(VaultysId.fromId(offer.pk1)) !== walletDid) throw new Error("Unexpected boot wallet");
 

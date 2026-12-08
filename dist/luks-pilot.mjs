@@ -19,7 +19,9 @@ function makeBootInvitation(machine, volume, key) {
 	url.search = new URLSearchParams({
 		key,
 		protocol: "p2p",
-		service: SERVICE,
+		service: "prf",
+		purpose: SERVICE,
+		appid: "Omarchy disk unlock | updated WalletID required",
 		v: "1",
 		id: machine.toVersion(1).id.toString("base64"),
 		name: "Omarchy disk unlock",
@@ -32,6 +34,7 @@ async function requestBootPrf(channel, machine, walletDid, volume) {
 	const handshake = new import_node.Challenger(machine, 3e5);
 	const hello = await channel.receive();
 	const offer = import_node.Challenger.deserializeCertificate(hello);
+	if (offer.protocol === "p2p" && offer.service === "prf") throw new Error("This WalletID build does not support LUKS unlock. Install the patched native wallet and scan a fresh QR.");
 	if (offer.protocol !== "p2p" || offer.service !== SERVICE || offer.version !== 1 || !offer.pk1 || didOf(import_node.VaultysId.fromId(offer.pk1)) !== walletDid) throw new Error("Unexpected boot wallet");
 	const attempt = randomBytes(32).toString("hex");
 	await handshake.update(hello, {

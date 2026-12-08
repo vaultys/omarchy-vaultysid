@@ -138,6 +138,8 @@ git -C ../WalletID apply "$PWD/wallet/WalletID-luks-boot.patch"
 cp wallet/luks-boot.ts ../WalletID/src/lib/services/luksBoot.ts
 ```
 
+For a private iPhone build, change `webDir` to `dist` and remove `server.url` in WalletID's `capacitor.config.ts`. Run `pnpm build`, `pnpm exec cap sync ios`, and `pnpm exec cap open ios` from WalletID. In Xcode, use a test bundle ID and run on a physical iPhone. Use a disposable software identity and scan from inside the app. A normal iOS build with `server.url` still loads the hosted wallet. The test build shows **Disk unlock request**. An older wallet shows the generic app unlock screen with an upgrade message, and the pilot rejects that request before sending a machine proof.
+
 Run the pilot with the full fingerprint (DID) of the WalletID profile to approve with.
 
 ```bash
