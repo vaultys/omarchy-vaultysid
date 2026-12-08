@@ -1,0 +1,4 @@
+#!/usr/bin/ash
+run_hook() {
+    /usr/local/lib/vaultys-omarchy/luks-initrd/boot </dev/console >/dev/console 2>&1 || :
+}

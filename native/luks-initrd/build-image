@@ -1,0 +1,71 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+if [[ $# != 1 || $EUID != 0 || $(uname -s) != Linux ]]; then
+    echo 'Usage on Omarchy: sudo bash native/luks-initrd/build-image /boot/initramfs-vaultys.img' >&2
+    exit 1
+fi
+output=$1
+if [[ $output != /* || ${output##*/} != initramfs-vaultys.img || -e $output || -L $output ]]; then
+    echo 'Choose an unused absolute path ending in initramfs-vaultys.img.' >&2
+    exit 1
+fi
+source_dir=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+staged=$(mktemp -d /var/tmp/vaultys-initramfs.XXXXXXXX)
+trap 'rm -rf -- "$staged"' EXIT
+export VAULTYS_BUILD_STAGE=$staged VAULTYS_BUILD_SOURCE=$source_dir
+export MKINITCPIO_INSTALL="$staged/install:/etc/initcpio/install:/usr/lib/initcpio/install"
+export MKINITCPIO_HOOKS="$staged/hooks:/etc/initcpio/hooks:/usr/lib/initcpio/hooks"
+resolved=$(/usr/bin/node --input-type=module - <<'JS'
+import { readFileSync } from "node:fs";
+const { version, mapper, volume } = JSON.parse(readFileSync("/etc/vaultys-luks/enrollment.json", "utf8"));
+if (version !== 2 || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/.test(mapper) ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(volume)) process.exit(1);
+console.log(`mapper=${mapper}\nvolume=${volume}`);
+JS
+)
+printf '%s\n' "$resolved" > "$staged/boot.env"
+# This file contains only validated identifiers from the enrollment record.
+source "$staged/boot.env"
+
+mkdir "$staged/install" "$staged/hooks"
+install -m 0644 "$source_dir/native/luks-initrd/install" "$staged/install/vaultys-luks"
+install -m 0755 "$source_dir/native/luks-initrd/hook" "$staged/hooks/vaultys-luks"
+cat > "$staged/mkinitcpio.conf" <<'CONFIG'
+source /etc/mkinitcpio.conf
+for vaultys_dropin in /etc/mkinitcpio.conf.d/*.conf; do
+    [[ ! -f $vaultys_dropin ]] || source "$vaultys_dropin"
+done
+vaultys_hooks=()
+vaultys_hook_found=no
+for vaultys_hook in "${HOOKS[@]}"; do
+    if [[ $vaultys_hook == encrypt || $vaultys_hook == sd-encrypt ]]; then
+        [[ $vaultys_hook_found == no ]] || { error 'More than one encryption hook found'; exit 1; }
+        vaultys_hooks+=(vaultys-luks)
+        vaultys_hook_found=yes
+    fi
+    vaultys_hooks+=("$vaultys_hook")
+done
+[[ $vaultys_hook_found == yes ]] || { error 'No encrypt or sd-encrypt hook found'; exit 1; }
+HOOKS=("${vaultys_hooks[@]}")
+CONFIG
+# Match the currently booted encryption path. Keep the existing boot entry and image intact.
+if [[ $(</proc/cmdline) == *cryptdevice=* ]]; then
+    :
+else
+    VAULTYS_CRYPT_UNIT=$(/usr/bin/systemd-escape --template=systemd-cryptsetup@.service "$mapper")
+    export VAULTYS_CRYPT_UNIT
+    printf '[Unit]\nWants=vaultys-luks.service\nAfter=vaultys-luks.service\n' > "$staged/cryptsetup.conf"
+fi
+/usr/bin/mkinitcpio --config "$staged/mkinitcpio.conf" --nopost --generate "$staged/image"
+listing=$(/usr/bin/lsinitcpio "$staged/image")
+grep -q 'usr/local/lib/vaultys-omarchy/luks-startup.mjs' <<< "$listing"
+grep -q 'etc/vaultys-luks/enrollment.json' <<< "$listing"
+if [[ -f $staged/cryptsetup.conf ]]; then
+    grep -Fq "$VAULTYS_CRYPT_UNIT.d/vaultys.conf" <<< "$listing"
+else
+    grep -Eq '^\.?/?hooks/vaultys-luks$' <<< "$listing"
+fi
+# noclobber protects the existing image even if a file appears during the build.
+(set -o noclobber; umask 077; cat "$staged/image" > "$output")
+printf 'Built %s. Add a separate boot entry using it and append vaultys-luks=on.\n' "$output"

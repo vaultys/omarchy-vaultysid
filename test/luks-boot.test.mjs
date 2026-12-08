@@ -38,10 +38,12 @@ async function setup(t) {
     symlink(resolve(checkout, "packages/wallet-auth/node_modules"), join(folder, "node_modules")),
     copyFile(new URL("../luks-boot.mjs", import.meta.url), join(folder, "luks-boot.mjs")),
     copyFile(new URL("../luks-pilot.mjs", import.meta.url), join(folder, "luks-pilot.mjs")),
+    copyFile(new URL("../luks-startup.mjs", import.meta.url), join(folder, "luks-startup.mjs")),
     copyFile(new URL("../ble-transport.mjs", import.meta.url), join(folder, "ble-transport.mjs")),
   ]);
   return { ...(await import(join(folder, "luks-boot.mjs"))),
     ...(await import(join(folder, "luks-pilot.mjs"))),
+    ...(await import(join(folder, "luks-startup.mjs"))),
     ...(await import(join(folder, "node_modules/@vaultys/id/dist/node/index.js"))) };
 }
 
@@ -101,6 +103,23 @@ test("an unexpected wallet receives no machine proof", options, async t => {
 });
 
 const cryptsetup = process.env.VAULTYS_TEST_CRYPTSETUP;
+test("startup restores the enrolled machine identity and unwraps the slot with the wallet PRF alone", options, async t => {
+  const api = await setup(t);
+  const seed = "11".repeat(32);
+  const machine = await api.startupMachine(seed);
+  const rebootedMachine = await api.startupMachine(seed);
+  const otherMachine = await api.startupMachine("22".repeat(32));
+  const user = await api.VaultysId.generatePerson("ed25519");
+  const prf = await runPrf(api, machine, user, volume);
+  const rebootedPrf = await runPrf(api, rebootedMachine, user, volume);
+  const otherPrf = await runPrf(api, otherMachine, user, volume);
+  const slot = Buffer.alloc(32, 0x33);
+  const envelope = api.wrapSlotKey(prf, volume, slot);
+  assert.deepEqual(api.unwrapSlotKey(rebootedPrf, volume, envelope), slot);
+  assert.throws(() => api.unwrapSlotKey(otherPrf, volume, envelope));
+  await assert.rejects(api.startupMachine("11"), /Invalid boot machine seed/);
+});
+
 test("the wallet-derived slot and recovery key both authenticate to LUKS2",
   { skip: !checkout || !cryptsetup || process.platform !== "linux", timeout: 60_000 }, async t => {
     const api = await setup(t);

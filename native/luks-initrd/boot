@@ -1,0 +1,59 @@
+#!/bin/sh
+# Run inside the alternate initramfs. Any failed attempt leaves the stock unlock path available.
+set -eu
+case " $(cat /proc/cmdline) " in
+    *' vaultys-luks=on '*) ;;
+    *) exit 0 ;;
+esac
+
+. /etc/vaultys-luks/boot.env
+[ ! -b "/dev/mapper/$mapper" ] || exit 0
+work=/run/vaultys-luks
+umask 077
+mkdir "$work"
+bus_pid=
+bluez_pid=
+cleanup() {
+    if [ -n "$bluez_pid" ]; then kill "$bluez_pid" 2>/dev/null || :; wait "$bluez_pid" 2>/dev/null || :; fi
+    if [ -n "$bus_pid" ]; then kill "$bus_pid" 2>/dev/null || :; wait "$bus_pid" 2>/dev/null || :; fi
+    rm -f "$work/bus"
+    rmdir "$work" 2>/dev/null || :
+}
+trap cleanup EXIT
+
+volume_device="/dev/disk/by-uuid/$volume"
+for delay in 1 2 3 4 5; do
+    [ ! -b "$volume_device" ] || break
+    sleep 1
+done
+[ -b "$volume_device" ] || exit 0
+case " $(cat /proc/cmdline) " in
+    *' cryptdevice='*)
+        expected=$(sed -n 's/.* cryptdevice=\([^ ]*\).*/\1/p' /proc/cmdline)
+        selector=${expected%%:*}
+        remainder=${expected#*:}
+        [ "${remainder%%:*}" = "$mapper" ] || exit 0
+        case "$selector" in
+            "UUID=$volume"|"$volume_device") ;;
+            /dev/*) [ "$(readlink -f "$selector")" = "$(readlink -f "$volume_device")" ] || exit 0 ;;
+            *) exit 0 ;;
+        esac
+        ;;
+esac
+
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$work/bus
+/usr/bin/dbus-daemon --nofork --config-file=/etc/vaultys-luks/dbus.conf &
+bus_pid=$!
+for delay in 1 2 3 4 5; do
+    [ ! -S "$work/bus" ] || break
+    sleep 1
+done
+[ -S "$work/bus" ] || exit 0
+/usr/lib/bluetooth/bluetoothd --nodetach --configfile=/etc/vaultys-luks/bluez.conf &
+bluez_pid=$!
+/usr/bin/timeout 6 /usr/bin/bluetoothctl --timeout 5 power on >/dev/null 2>&1 || :
+if command -v plymouth >/dev/null 2>&1; then plymouth hide-splash 2>/dev/null || :; fi
+/usr/bin/timeout --foreground --kill-after=4s 45s /usr/bin/node \
+    /usr/local/lib/vaultys-omarchy/luks-startup.mjs unlock || {
+    echo 'VaultysID unlock unavailable. Continuing with the LUKS passphrase.'
+}

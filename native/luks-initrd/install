@@ -1,0 +1,36 @@
+#!/usr/bin/bash
+build() {
+    local binary python_lib extension chunk asset
+    add_all_modules '/drivers/bluetooth/'
+    for binary in /usr/bin/{sh,cat,rm,mkdir,rmdir,sleep,node,python3,dbus-daemon,bluetoothctl,qrencode,cryptsetup,timeout,sed,readlink} /usr/lib/bluetooth/bluetoothd; do
+        add_binary "$binary"
+    done
+    python_lib=$(/usr/bin/python3 -I -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
+    add_full_dir "$python_lib"
+    for extension in "$python_lib"/lib-dynload/*.so; do
+        add_binary "$extension"
+    done
+    # Node can use external ICU data and distro OpenSSL policy when present.
+    for asset in /etc/ssl/openssl.cnf /usr/share/icu/*/icudt*.dat; do
+        [[ ! -f $asset ]] || add_file "$asset"
+    done
+    add_file "$VAULTYS_BUILD_STAGE/boot.env" /etc/vaultys-luks/boot.env 600
+    add_file /etc/vaultys-luks/enrollment.json /etc/vaultys-luks/enrollment.json 600
+    for asset in dbus.conf bluez.conf; do
+        add_file "$VAULTYS_BUILD_SOURCE/native/luks-initrd/$asset" "/etc/vaultys-luks/$asset"
+    done
+    chmod 0700 "$BUILDROOT/etc/vaultys-luks"
+    add_dir /var/lib/bluetooth
+    add_file "$VAULTYS_BUILD_SOURCE/native/luks-initrd/boot" /usr/local/lib/vaultys-omarchy/luks-initrd/boot 755
+    add_file "$VAULTYS_BUILD_SOURCE/native/ble-peripheral" /usr/local/lib/vaultys-omarchy/ble-peripheral 755
+    add_file "$VAULTYS_BUILD_SOURCE/dist/luks-startup.mjs" /usr/local/lib/vaultys-omarchy/luks-startup.mjs 644
+    for chunk in "$VAULTYS_BUILD_SOURCE"/dist/chunks/*.mjs; do
+        add_file "$chunk" "/usr/local/lib/vaultys-omarchy/chunks/${chunk##*/}" 644
+    done
+    if [[ -f $VAULTYS_BUILD_STAGE/cryptsetup.conf ]]; then
+        add_file "$VAULTYS_BUILD_SOURCE/native/luks-initrd/vaultys-luks.service" /usr/lib/systemd/system/vaultys-luks.service
+        add_file "$VAULTYS_BUILD_STAGE/cryptsetup.conf" "/etc/systemd/system/$VAULTYS_CRYPT_UNIT.d/vaultys.conf"
+    else
+        add_runscript
+    fi
+}

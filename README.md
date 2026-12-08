@@ -139,9 +139,24 @@ Run the pilot with the full fingerprint (DID) of the WalletID profile to approve
 sudo /usr/bin/node dist/luks-pilot.mjs 'did:vaultys:<40 lowercase hex digits>'
 ```
 
-The phone derives a PRF from an app ID scoped to the machine DID and the disposable volume UUID. The machine uses the PRF to unwrap a random keyslot credential and pipes it to `cryptsetup`. The pilot keeps its machine identity in memory and removes the test image when it exits. The ordinary PRF response is protected by the BLE channel key carried in the QR, so this path is limited to the disposable image.
+The phone derives a PRF from an app ID scoped to the machine DID and the disposable volume UUID. The machine uses the PRF to unwrap a random keyslot credential and pipes it to `cryptsetup`. The pilot keeps its machine identity in memory and removes the test image when it exits. The ordinary PRF response uses the BLE channel key carried in the QR.
 
-Boot deployment requires a platform-specific way to make the machine identity available only to a trusted initramfs. An identity copied into the boot image can be extracted and used to impersonate the machine to the wallet. The installer does not enroll a root volume or install an initramfs hook. An early-boot integration also needs to verify that the Bluetooth adapter can advertise with its driver and firmware before root unlock, and exercise the stock passphrase path when the BLE exchange is cancelled or times out.
+### Experimental startup unlock
+
+Startup unlock uses the existing native VaultysID app. The phone PRF alone unwraps the VaultysID keyslot credential. The alternate initramfs contains the machine identity and wrapped credential. Treat this as a test configuration. Anyone who captures both the QR and the BLE exchange can recover the PRF, and anyone who can read the alternate initramfs can copy its machine identity.
+
+1. On the running Omarchy system, use `findmnt -no SOURCE /` to identify the current root mapper. For `/dev/mapper/root[/@]`, the mapper is `root`.
+2. From a reviewed checkout, run the following commands with your mapper and full WalletID DID. Enrollment requests two BLE approvals, then adds a separate LUKS2 keyslot using your existing passphrase. It checks the new slot before publishing the enrollment.
+
+   ```bash
+   sudo /usr/bin/node dist/luks-startup.mjs enroll root 'did:vaultys:<40 lowercase hex digits>'
+   sudo /usr/bin/bash native/luks-initrd/build-image /boot/initramfs-vaultys.img
+   ```
+
+3. Duplicate the working boot entry, including its kernel and existing options. In the duplicate, replace only the main initramfs with `initramfs-vaultys.img`, keep any separate microcode image, and append `vaultys-luks=on` to the kernel options. Select this entry manually for the first reboot. It supports the mkinitcpio `encrypt` and `sd-encrypt` paths with a directly mapped LUKS2 root. A boot entry that uses a unified kernel image needs a separately built and trusted UKI containing this initramfs.
+4. The alternate entry should show a VaultysID QR. Scan and approve. A failed or expired BLE attempt returns control to the stock passphrase prompt. Test both paths before making this entry your default. Keep the original entry for recovery and rebuild the alternate initramfs after kernel updates.
+
+The builder preserves the current boot entry and stock image. To stop using VaultysID, choose the original entry. To revoke enrollment, use the original passphrase and remove the specific VaultysID keyslot printed during enrollment. After revocation, discard the alternate image and enrollment record under `/etc/vaultys-luks`. If enrollment stops after adding a slot, inspect `/etc/vaultys-luks/.enrolling/enrollment.json` for its number before retrying. If you already enrolled with the USB prototype, boot the original entry and revoke that enrollment before enrolling again. Its keyslot and wrapped credential use a different key.
 
 For a report from a text console, run `sudo vaultys-omarchy diagnostics export`. It prints the path of a private `.txt` file in `/var/tmp`, readable by the user who invoked sudo. Attach that file to your issue. The report includes package and service status, screen patch presence, graphics and Bluetooth information, and bounded current/previous-boot logs. Missing tools or journals are noted without stopping collection. Account keys and machine identity files are never collected; the policy summary includes only identity counts and the approval threshold. Common credentials, DIDs, local usernames, hostname, IPv4 and Bluetooth addresses are filtered from logs. Review the report before sharing. Previous-boot logs require a persistent system journal. The other console commands are `diagnostics status`, `diagnostics logs`, `diagnostics previous`, and `diagnostics live`.
 

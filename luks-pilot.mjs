@@ -8,9 +8,9 @@ import { CryptoChannel, VaultysId } from "@vaultys/id";
 import { BleChannel } from "./ble-transport.mjs";
 import { makeBootInvitation, requestBootPrf, unwrapSlotKey, wrapSlotKey } from "./luks-boot.mjs";
 
-function run(path, args, input) {
+export function run(path, args, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn(path, args, { stdio: [input ? "pipe" : "ignore", "inherit", "inherit"] });
+    const child = spawn(path, args, { stdio: [input ? "pipe" : "inherit", "inherit", "inherit"] });
     child.on("error", reject);
     child.on("close", code => code === 0 ? resolve() : reject(new Error(`${path} failed`)));
     if (input) {
@@ -20,7 +20,7 @@ function run(path, args, input) {
   });
 }
 
-async function scan(machine, wallet, volume, instruction, signal) {
+export async function scan(machine, wallet, volume, instruction, signal) {
   const key = randomBytes(32).toString("hex");
   const channel = new BleChannel({ key, cipher: CryptoChannel });
   const cancel = () => { void channel.close(); };
